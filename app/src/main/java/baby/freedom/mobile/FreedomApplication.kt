@@ -11,7 +11,7 @@ import baby.freedom.swarm.SwarmStrings
 
 /**
  * The app's [Application], in every process (the browser, `:node`,
- * `:myotis`, `:tor`): only points [Strings] — and the `:swarmnode`
+ * `:myotis`, `:tor`, `:hns`): only points [Strings] — and the `:swarmnode`
  * library's [SwarmStrings] — at the app's resources, before any activity,
  * service or receiver runs (#280).
  */

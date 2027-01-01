@@ -40,3 +40,18 @@ if(EXISTS ${C4_LIB})
 else()
     message(WARNING "libc4.so missing for ${ANDROID_ABI}: building without Colibri (see scripts/build-colibri.sh)")
 endif()
+
+# libfreedom_hnsd.so — the JNI shim over hnsd, the Handshake light node
+# (hnsd_jni.c), linked against the prebuilt libhnsd.so that
+# scripts/build-hnsd.sh drops into src/main/jniLibs/<abi>/. Its own library,
+# because only the `:hns` process loads it. Optional like libc4.so: without
+# it, Handshake names are looked up at the resolvers the user saved.
+set(HNSD_LIB ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libhnsd.so)
+if(EXISTS ${HNSD_LIB})
+    add_library(freedom_hnsd SHARED hnsd_jni.c)
+    target_link_options(freedom_hnsd PRIVATE "-Wl,-z,max-page-size=16384")
+    target_link_directories(freedom_hnsd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI})
+    target_link_libraries(freedom_hnsd hnsd)
+else()
+    message(WARNING "libhnsd.so missing for ${ANDROID_ABI}: building without the Handshake node (see scripts/build-hnsd.sh)")
+endif()

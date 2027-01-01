@@ -30,6 +30,7 @@ import baby.freedom.mobile.browser.HnsDnsLink.Problem
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -64,7 +65,7 @@ class HnsDialogTest {
         ui.setContent {
             HnsPrompt(HnsDnsLink.Address("docs.example", tail), { allowed }, {}, { uri, _ -> opened.add(uri) }) { name, servers, _ ->
                 requests.add("$name " + servers.single())
-                HnsResolver.Attested(answer(), servers.single().host)
+                HnsResolver.Attested(answer(), servers.single()?.host)
             }
         }
         text(R.string.hns_lookup).assertIsNotEnabled()
@@ -98,7 +99,7 @@ class HnsDialogTest {
         ui.setContent {
             HnsPrompt(HnsDnsLink.Address("example"), { true }, {}, { uri, _ -> opened.add(uri) }, saved(), onSettings) { _, servers, _ ->
                 requests.addAll(servers.map { it.toString() })
-                HnsResolver.Attested(HnsDnsLink.Answer(cid, Long.MAX_VALUE), servers.last().host)
+                HnsResolver.Attested(HnsDnsLink.Answer(cid, Long.MAX_VALUE), servers.last()?.host)
             }
         }
     }
@@ -145,6 +146,43 @@ class HnsDialogTest {
         ui.runOnIdle { assertEquals(1 to 0, settings to requests.size) }
     }
 
+    /** The node on this device is the one server that is `null`. */
+    private fun showNode(answer: (HttpUrl?) -> HnsResolver.Attested) = ui.setContent {
+        HnsPrompt(HnsDnsLink.Address("example"), { true }, {}, { uri, _ -> opened.add(uri) }, listOf(url), node = true) { _, servers, _ ->
+            requests.addAll(servers.map { it.toString() })
+            answer(servers.first())
+        }
+    }
+
+    @Test fun theNodeOnThisDeviceNeedsNoResolver() {
+        showNode { HnsResolver.Attested(HnsDnsLink.Answer(cid, Long.MAX_VALUE), it?.host) }
+        text(R.string.hns_node_explain).assertExists()
+        ui.onNode(hasSetTextAction()).assertDoesNotExist()
+        ui.runOnIdle { assertTrue(requests.isEmpty()) }
+        text(R.string.hns_lookup).performClick()
+        text(R.string.hns_node_disclosure).assertExists()
+        confirm()
+        ui.runOnIdle { assertEquals(listOf("null") to listOf("ipfs://$cid"), requests to opened) }
+    }
+
+    @Test fun onlyATapSendsTheNameToAResolver() {
+        showNode { server ->
+            if (server == null) throw HnsResolver.Unanswered(listOf(null to Problem.UNAVAILABLE))
+            HnsResolver.Attested(HnsDnsLink.Answer(cid, Long.MAX_VALUE), server.host)
+        }
+        text(R.string.hns_lookup).performClick()
+        text(R.string.hns_node_outage).assertExists()
+        text(R.string.hns_ask_resolver).performScrollTo().performClick()
+        // The saved one is filled in, and not asked yet.
+        text(R.string.hns_explain).assertExists()
+        text(R.string.hns_node_outage).assertDoesNotExist()
+        ui.onNode(hasSetTextAction()).assert(hasText(url))
+        ui.runOnIdle { assertEquals(listOf("null"), requests) }
+        text(R.string.hns_lookup).performClick()
+        ui.onNodeWithText(label(R.string.hns_disclosure, "resolver.example")).assertExists()
+        ui.runOnIdle { assertEquals(listOf("null", url), requests) }
+    }
+
     @Test fun requiresSeparateConfirmation() {
         val pending = CompletableDeferred<HnsDnsLink.Answer>()
         show { pending.await() }
@@ -175,7 +213,7 @@ class HnsDialogTest {
         val handed = mutableListOf<Pair<String, HnsSites.Site?>>()
         ui.setContent {
             HnsPrompt(HnsDnsLink.Address("docs.example", "/a?b"), { true }, {}, { uri, at -> handed += uri to at }, listOf(url)) { _, servers, _ ->
-                HnsResolver.Attested(site, servers.single().host)
+                HnsResolver.Attested(site, servers.single()?.host)
             }
         }
         text(R.string.hns_lookup).performClick()

@@ -163,6 +163,7 @@ internal fun ensSectionRows(
     settingsRow("gateway", ROW_GATEWAY, onOff(openWithoutGateway), GATEWAY_HELP, "eth.limo", "eth.link", "bzz.link"),
     settingsRow(
         "hns", ROW_HNS, onOff(hnsEnabled), HNS_HELP,
+        *if (HnsNode.available) arrayOf(Strings.get(R.string.hns_node_title), Strings.get(R.string.hns_node_help), "hnsd") else emptyArray(),
         Strings.get(R.string.hns_resolvers), Strings.get(R.string.hns_resolver), "DNSLink", "DoH",
     ),
 )
@@ -305,6 +306,17 @@ internal fun NameResolutionSection(
                 enabled = true,
                 onCheckedChange = { on -> scope.launch { settings.setHnsEnabled(on) } },
             )
+            if (HnsNode.available) {
+                val onDevice by settings.hnsOnDevice.collectAsState(initial = true)
+                SwitchRow(
+                    icon = Icons.Filled.Hub,
+                    title = stringResource(R.string.hns_node_title),
+                    help = stringResource(R.string.hns_node_help),
+                    checked = onDevice,
+                    enabled = hnsEnabled,
+                    onCheckedChange = { on -> scope.launch { settings.setHnsOnDevice(on) } },
+                )
+            }
             HnsResolvers(settings)
         }
     }

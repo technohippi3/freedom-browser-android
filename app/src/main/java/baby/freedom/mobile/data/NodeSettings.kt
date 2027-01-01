@@ -864,6 +864,13 @@ class NodeSettings private constructor(
         }
     }
 
+    /** Whether the light node on this device looks names up, in a build that has it. Otherwise resolvers do. */
+    val hnsOnDevice: Flow<Boolean> = store.data.map { it[Keys.HNS_ON_DEVICE] ?: true }
+
+    suspend fun setHnsOnDevice(enabled: Boolean) {
+        store.edit { it[Keys.HNS_ON_DEVICE] = enabled }
+    }
+
     /**
      * The saved Handshake resolvers, in the order to ask them. Only Settings
      * writes them. Overrides and answers stay in the visit dialog.
@@ -884,6 +891,7 @@ class NodeSettings private constructor(
 
     private object Keys {
         val HNS_ENABLED = booleanPreferencesKey("hns_enabled")
+        val HNS_ON_DEVICE = booleanPreferencesKey("hns_on_device")
         val HNS_RESOLVER_URL = stringPreferencesKey("hns_resolver_url")
         val OPEN_WITHOUT_GATEWAY = booleanPreferencesKey("open_without_gateway")
         val ASK_WHERE_TO_SAVE = booleanPreferencesKey("ask_where_to_save")

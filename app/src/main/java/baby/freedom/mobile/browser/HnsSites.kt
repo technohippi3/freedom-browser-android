@@ -31,8 +31,8 @@ import okio.ByteString.Companion.toByteString
  *
  * System DNS doesn't know such a name, and no authority certifies it. So
  * the WebView's proxy override ([TorRouting.routeSites]) sends these hosts
- * to [HnsProxy], which connects to the address the user's resolver gave,
- * and a tab takes a certificate only if it has the key that resolver gave
+ * to [HnsProxy], which connects to the address that the lookup gave, and a
+ * tab takes a certificate only if it has the key that the lookup gave
  * ([accepts]). Nothing else in the certificate counts (DANE-EE, RFC 7671
  * section 5.1).
  *
@@ -44,14 +44,16 @@ import okio.ByteString.Companion.toByteString
  * either, WebRTC server names, is the same here, and with Tor on the
  * override is Tor's alone.
  *
- * All of this rests on the resolver's word. So such a site gets no wallet,
- * client certificate or site permission ([isSite]), and nothing that one
- * with another key, or a server in the local network, stored under its name.
+ * With a resolver, all of this rests on its word. So no such site gets a
+ * wallet, client certificate or site permission ([isSite]), or anything
+ * that one with another key, or a server in the local network, stored under
+ * its name.
  */
 internal object HnsSites {
     data class Site(
         val host: String,
-        val resolver: HttpUrl,
+        /** Who gave the records: a resolver, or for `null` the node on this device. */
+        val resolver: HttpUrl?,
         /** SHA-256 of each public key its certificate may have (TLSA 3 1 1). */
         val keys: Set<ByteString>,
         val addresses: List<InetAddress>,
@@ -59,7 +61,7 @@ internal object HnsSites {
         /** Until when [keys] hold. After that they are asked for again before a new connection. */
         val keysMs: Long = expiresMs,
     ) : HnsDnsLink.Destination {
-        /** After its resolver couldn't be reached: when to ask again at the earliest. */
+        /** After no answer could be had: when to ask again at the earliest. */
         @Volatile internal var retryMs = Long.MIN_VALUE
     }
 
@@ -125,6 +127,12 @@ internal object HnsSites {
     }
 
     fun isOpen(host: String): Boolean = siteAt("https://$host") != null
+
+    /** Whether the node on this device checked the records of the open site at [url], an `hns://` address. */
+    fun checkedHere(url: String): Boolean {
+        val site = HnsDnsLink.address(url)?.let { open[it.host] } ?: return false
+        return site.resolver == null
+    }
 
     /** What the WebView loads for an `hns://` address, or `null` if its name was never opened here. */
     fun toLoadable(url: String): String? =
@@ -257,7 +265,7 @@ internal object HnsSites {
 
     /**
      * Where the proxy connects for [host]: nowhere unless it is open. Once
-     * the records have run out the same resolver is asked again, for the
+     * the records have run out, whoever gave them is asked again, for the
      * keys alone while the rest still holds. While it can't be reached, or
      * doesn't vouch for its answer, there are no new connections. A site
      * whose name has no such records any more is closed, and so is one
@@ -297,7 +305,7 @@ internal object HnsSites {
         }
     }
 
-    /** Whether a certificate that no authority vouches for is the one this site's resolver announced. */
+    /** Whether a certificate that no authority vouches for has a key that the lookup gave for this site. */
     fun accepts(error: SslError, private: Boolean): Boolean {
         val key = error.certificate?.x509Certificate?.publicKey?.encoded ?: return false
         return accepts(error.url, key.toByteString().sha256(), private)

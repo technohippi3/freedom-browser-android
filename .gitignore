@@ -14,6 +14,9 @@ swarmnode/libs/mobile.aar
 # Rebuild locally from solardev-xyz/ant — see README § Building libant_ffi.so.
 swarmnode/src/main/jniLibs/
 
+# hnsd's licence texts, which scripts/build-hnsd.sh takes from its sources.
+app/licences/bundled/hnsd/
+
 # Kotlin / IDE caches
 .kotlin/
 local.properties

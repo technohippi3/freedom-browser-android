@@ -57,6 +57,14 @@ class NodeSettingsEnsRpcTest {
         assertFalse(settings.hnsEnabled.first())
     }
 
+    @Test
+    fun `Handshake names are looked up on this device until that is switched off`() = runBlocking {
+        assertTrue(settings.hnsOnDevice.first())
+        settings.setHnsOnDevice(false)
+        assertFalse(NodeSettings.forTesting(settingsFile, chains, keys).hnsOnDevice.first())
+        assertFalse(settings.hnsEnabled.first())
+    }
+
     private fun hnsResolvers() = runBlocking { settings.hnsResolvers.first() }
     private val savedResolver = stringPreferencesKey("hns_resolver_url")
 

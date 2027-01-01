@@ -80,10 +80,16 @@ git clone https://github.com/solardev-xyz/freedom-mobile-ffi.git /tmp/freedom-mo
 git clone --branch v3.0.3 https://github.com/corpus-core/colibri-stateless.git /tmp/colibri-stateless &&
   scripts/build-colibri.sh /tmp/colibri-stateless
 
-# 4. Build the debug APK.
+# 4. Optional: build libhnsd.so, the Handshake light node, from the sources
+#    the script pins. Without it the app builds and runs, and looks
+#    Handshake names up at the user's resolvers only.
+#    See "Handshake names" below.
+scripts/build-hnsd.sh /tmp/hnsd
+
+# 5. Build the debug APK.
 ./gradlew :app:assembleDebug
 
-# 5. Install on a connected device or running emulator.
+# 6. Install on a connected device or running emulator.
 ./gradlew :app:installDebug
 # or, for a slim per-ABI APK on a physical arm64 device:
 #   adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
@@ -200,12 +206,14 @@ Filter list data is © the list authors: the EasyList family dual-licensed GPLv3
 
 ## Handshake names (Beta)
 
-`hns://name/…` opens a name from [Handshake](https://handshake.org), a root zone beside ICANN's (desktop [#1478](https://github.com/solardev-xyz/freedom-browser/issues/1478)). **Opt-in** (*Settings → Name resolution → Handshake (Beta)*, off by default), in normal tabs only, with Tor off and the built-in IPFS node, and **resolver-attested**: Freedom takes a DNS resolver's word for a name, says whose, and doesn't verify it.
+`hns://name/…` opens a name from [Handshake](https://handshake.org), a root zone beside ICANN's (desktop [#1478](https://github.com/solardev-xyz/freedom-browser/issues/1478)). **Opt-in** (*Settings → Name resolution → Handshake (Beta)*, off by default), in normal tabs only, with Tor off and the built-in IPFS node. A light node on the device looks a name up and checks it. Asked of a DNS resolver instead, a name is **resolver-attested**: Freedom takes that server's word for it, says whose, and doesn't verify it.
 
-- **Lookup** (`HnsDnsLink.kt`, `HnsResolver.kt`): the user enters the address, or taps it in history or bookmarks, then *Look up name*. No page, other app or agent can start one. The name goes over DNS-over-HTTPS to the resolvers the user saved in Settings (up to five; none is preset), or to one entered for this visit. The next one is asked only when one can't answer, and an answer counts only with the resolver's authenticated-data (AD) flag. A name under an ICANN ending, a special-use one or one of Freedom's own suffixes is refused, and a word without `hns://` is a search as ever.
+- **Lookup** (`HnsDnsLink.kt`, `HnsResolver.kt`): the user enters the address, or taps it in history or bookmarks, then *Look up name*. No page, other app or agent can start one. The node answers it. With *Ask a resolver for this visit*, or with *Look up names on this device* off in Settings, the name goes over DNS-over-HTTPS to the resolvers the user saved there (up to five; none is preset), or to one entered for this visit. A failed lookup never goes to one by itself. The next resolver is asked only when one can't answer. An answer counts only with the authenticated-data (AD) flag. A name under an ICANN ending, a special-use one or one of Freedom's own suffixes is refused, and a word without `hns://` is a search as ever.
+- **The node** (`HnsNode.kt`, `node/HnsService.kt`, `node/Hnsd.kt`): [hnsd](https://github.com/handshake-org/hnsd), built with Unbound and OpenSSL into `libhnsd.so` by `scripts/build-hnsd.sh`. It follows the chain of block headers, has its peers prove what the chain says about a name, asks the name's own servers from there, and checks their signatures (DNSSEC). A lookup starts it, in the `:hns` process, and it stops five minutes after the last one. That process has the app's user ID, as the other nodes' have, because Android gives an isolated one no network. `assets/hns/checkpoint_main.dat` is hnsd's own state file at block 360,000, with which it catches up in a few seconds instead of about a minute and 100 to 300 MB. hnsd takes the chain up to there on the file's word, as it does with its built-in checkpoint at 136,000. The file came out the same, byte for byte, each time hnsd was started from that one, and its 150 headers can be compared with any full node. To renew it, run `hnsd -t -x <empty folder>` until it has caught up, and take the file from there.
+- **What the node shows others**: its peers can tell the top-level name, and the name's own servers get the whole question, both with the IP address. That question goes over plain DNS, and so do those for the address of a server with an ordinary domain name, so the network can read them. Other apps can reach hnsd's two loopback ports, as they can the IPFS gateway, and could tell by how fast it answers what was looked up in the last minutes. They can't answer in its place: the browser asks through a binder, and only while `:hns` holds both ports.
 - **IPFS and IPNS**: a DNSLink record (`dnslink=/ipfs/<cid>` or `/ipns/<key>`, TXT at `_dnslink.<name>` or `<name>`) opens from the embedded node on the origin of that content or key, after *Open on IPFS*. A domain name behind `/ipns/` is refused, as a second lookup that nobody confirmed.
 - **Websites** (`HnsSites.kt`, `HnsProxy.kt`): a name without a DNSLink can have an address (A or AAAA) and the SHA-256 of its certificate's public key (TLSA `3 1 1` at `_443._tcp.<name>`, DANE-EE). The prompt shows both. After *Open website* the WebView loads `https://<name>/`, shown as `hns://<name>/`, with the proxy override sending that top-level name to a loopback proxy, which connects to the confirmed host's public address on port 443 and refuses the rest. `onReceivedSslError` proceeds for that host and that key, and for nothing else. HTTPS only.
-- **Closing**: another key, a resolver that no longer gives a confirmed one, Tor, the Beta switch or the last tab that showed it closes a website. From then on the interceptor and the proxy refuse it, so its name doesn't go to system DNS. (WebRTC server names are the exception, as for `.onion` above, and with Tor on the override is Tor's alone.) Opening a name with a key it didn't have before first deletes what was stored under it. (WebView can't list a site's cookies, so one that was set for a deeper path than `/` stays.)
+- **Closing**: another key, a lookup that no longer gives a confirmed one, Tor, the Beta switch or the last tab that showed it closes a website. From then on the interceptor and the proxy refuse it, so its name doesn't go to system DNS. (WebRTC server names are the exception, as for `.onion` above, and with Tor on the override is Tor's alone.) Opening a name with a key it didn't have before first deletes what was stored under it. (WebView can't list a site's cookies, so one that was set for a deeper path than `/` stays.)
 - **Not there**: wallets, passkeys, client certificates, site permissions, downloads and private tabs.
 
 ## Passkeys
@@ -242,7 +250,7 @@ freedom-browser-android/
 │       └── node/NodeService.kt   # foreground service owning the Swarm node
 ├── lint-checks/                  # HardcodedUiText lint check (docs/localisation.md)
 ├── swarmnode/                    # Kotlin wrapper around the embedded nodes
-│   ├── src/main/jniLibs/         # libfreedom_mobile_ffi.so per ABI — combined ant + freedom-ipfs (gitignored)
+│   ├── src/main/jniLibs/         # libfreedom_mobile_ffi.so per ABI — combined ant + freedom-ipfs (gitignored), with the optional libc4.so and libhnsd.so
 │   ├── src/main/cpp/             # vendored ant.h + freedom_ipfs.h, JNI shims over both C APIs
 │   └── src/main/java/baby/freedom/swarm/
 │       ├── SwarmNode.kt          # ant lifecycle + StateFlow<NodeInfo>

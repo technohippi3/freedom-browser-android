@@ -20,8 +20,13 @@ import okhttp3.Response
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 
-/** Dedicated transport. Do not attach browser cookies, follow redirects or log the query. */
+/**
+ * Looks Handshake names up: on this device ([HnsNode]), or at a
+ * DNS-over-HTTPS server. Everywhere here a server that is `null` stands for
+ * the node on this device.
+ */
 internal object HnsResolver {
+    /** Dedicated transport. Do not attach browser cookies, follow redirects or log the query. */
     internal val client by lazy {
         OkHttpClient.Builder()
             .followRedirects(false)
@@ -53,20 +58,20 @@ internal object HnsResolver {
         return (urls - url).toMutableList().apply { add(from + by, url) }
     }
 
-    /** An answer, and the server that gave it. */
-    data class Attested(val answer: Destination, val host: String)
+    /** An answer, and the host of the server that gave it. */
+    data class Attested(val answer: Destination, val host: String?)
 
     /** No answer: why, for each server that was asked. */
-    class Unanswered(val reasons: List<Pair<String, Problem>>) : Exception()
+    class Unanswered(val reasons: List<Pair<String?, Problem>>) : Exception()
 
     /** Asks [servers] in order. Each gets every question, so an answer never mixes the words of two. */
     internal suspend fun resolve(
         name: String,
-        servers: List<HttpUrl>,
+        servers: List<HttpUrl?>,
         clock: () -> Long,
         calls: Call.Factory,
     ): Attested {
-        val reasons = mutableListOf<Pair<String, Problem>>()
+        val reasons = mutableListOf<Pair<String?, Problem>>()
         for (server in servers) {
             val problem = try {
                 val answer = try {
@@ -76,13 +81,13 @@ internal object HnsResolver {
                     if (none.problem != Problem.MISSING) throw none
                     site(name, server, clock, calls)
                 }
-                return Attested(answer, server.host)
+                return Attested(answer, server?.host)
             } catch (failure: Failure) {
                 failure.problem
             } catch (_: IOException) {
                 Problem.UNAVAILABLE
             }
-            reasons += server.host to problem
+            reasons += server?.host to problem
             // "No link" is an answer too. Don't go on until some server says something else.
             if (problem.conclusive) break
         }
@@ -103,15 +108,19 @@ internal object HnsResolver {
     /** A URL reads such a last label as an IP address. */
     private val number = Regex("[0-9]+|0x[0-9a-f]*")
 
-    private suspend fun records(owner: String, type: Int, server: HttpUrl, clock: () -> Long, calls: Call.Factory): HnsDnsLink.Records {
+    private suspend fun records(owner: String, type: Int, server: HttpUrl?, clock: () -> Long, calls: Call.Factory): HnsDnsLink.Records {
         val started = clock()
-        return request(calls.newCall(question(owner, type, server))) { wire, age ->
-            HnsDnsLink.parse(owner, type, wire, started, age)
-        }
+        return answer(owner, type, server, calls) { wire, age -> HnsDnsLink.parse(owner, type, wire, started, age) }
     }
 
+    private suspend fun <T> answer(
+        owner: String, type: Int, server: HttpUrl?, calls: Call.Factory, parse: (wire: ByteArray, ageSeconds: Long) -> T,
+    ): T =
+        if (server == null) parse(HnsNode.ask(HnsDnsLink.query(owner, type)), 0)
+        else request(calls.newCall(question(owner, type, server)), parse)
+
     /** SHA-256 of each public key a website's certificate may have (DANE-EE, TLSA 3 1 1), and until when that holds. */
-    internal suspend fun keys(host: String, server: HttpUrl, clock: () -> Long, calls: Call.Factory): Pair<Set<ByteString>, Long> {
+    internal suspend fun keys(host: String, server: HttpUrl?, clock: () -> Long, calls: Call.Factory): Pair<Set<ByteString>, Long> {
         val pins = records("_443._tcp.$host", HnsDnsLink.TLSA, server, clock, calls)
         if (pins.data.isEmpty()) throw Failure(Problem.MISSING)
         val keys = pins.data.map { it.toByteString() }.filter { it.size == 35 && it.startsWith(DANE_EE_KEY) }
@@ -121,7 +130,7 @@ internal object HnsResolver {
     }
 
     /** The website on a name: its keys, and where it is. */
-    internal suspend fun site(host: String, server: HttpUrl, clock: () -> Long, calls: Call.Factory): HnsSites.Site {
+    internal suspend fun site(host: String, server: HttpUrl?, clock: () -> Long, calls: Call.Factory): HnsSites.Site {
         if (number.matches(host.substringAfterLast('.'))) throw Failure(Problem.MISSING)
         val (keys, keysUntil) = keys(host, server, clock, calls)
         // A network can have either kind of address only, so both are asked for.
@@ -144,9 +153,9 @@ internal object HnsResolver {
     /** Usage 3, selector 1, matching type 1: the SHA-256 of the site's own public key follows. */
     private val DANE_EE_KEY = byteArrayOf(3, 1, 1).toByteString()
 
-    private suspend fun ask(owner: String, server: HttpUrl, clock: () -> Long, calls: Call.Factory): Reply {
+    private suspend fun ask(owner: String, server: HttpUrl?, clock: () -> Long, calls: Call.Factory): Reply {
         val started = clock()
-        return request(calls.newCall(question(owner, HnsDnsLink.TXT, server))) { wire, age ->
+        return answer(owner, HnsDnsLink.TXT, server, calls) { wire, age ->
             HnsDnsLink.parse(owner, wire, started, age).let { it.copy(expiresMs = maxOf(it.expiresMs, started + LEAST_MS)) }
         }
     }

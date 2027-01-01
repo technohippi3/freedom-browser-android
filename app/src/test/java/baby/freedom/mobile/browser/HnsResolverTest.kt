@@ -3,6 +3,7 @@ package baby.freedom.mobile.browser
 import baby.freedom.mobile.browser.HnsDnsLink.Problem
 import java.net.InetAddress
 import kotlinx.coroutines.runBlocking
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -11,8 +12,10 @@ import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -114,7 +117,7 @@ class HnsResolverTest {
         website(tlsa(key, second), at("10.0.0.1", "8.8.4.4", "8.8.8.8"), at6("fd00::1", "2001:4860:4860::8888")) { result, asked ->
             val site = result.getOrThrow().answer as HnsSites.Site
             assertEquals("sample", site.host)
-            assertEquals("localhost", site.resolver.host)
+            assertEquals("localhost", site.resolver?.host)
             assertEquals(setOf(key.toByteString(), second.toByteString()), site.keys)
             // Only public addresses, in the order they came.
             assertEquals(listOf("8.8.4.4", "8.8.8.8", "2001:4860:4860:0:0:0:0:8888"), site.addresses.map { it.hostAddress })
@@ -126,6 +129,25 @@ class HnsResolverTest {
         website(tlsa(key), at("8.8.8.8"), at6()) { result, _ ->
             assertEquals(1, (result.getOrThrow().answer as HnsSites.Site).addresses.size)
         }
+    }
+
+    @After fun reset() = HnsNode.resetForTest()
+
+    private fun onThisDevice(name: String): Result<HnsResolver.Attested> = runCatching {
+        HnsNode.ask = ::recordedHnsdReply
+        runBlocking { HnsResolver.resolve(name, listOf(null), { 0 }, Call.Factory { error("no server is asked") }) }
+    }
+
+    @Test fun theNodeOnThisDeviceAnswersInPlaceOfAServer() {
+        val page = HnsDnsLink.Answer("bafybeie3n33sjqumuhn2l3vecje2f4batrn3x6qtvdtj7wdh7x4xfk6adm", 300_000)
+        assertEquals(HnsResolver.Attested(page, null), onThisDevice("s48").getOrThrow())
+        val site = onThisDevice("firewallet").getOrThrow().answer as HnsSites.Site
+        assertNull(site.resolver)
+        assertEquals(listOf("103.152.197.115"), site.addresses.map { it.hostAddress })
+        assertEquals("3225e1df2299404a661762d9980a11fc922adcdd71813378d828ae774bf16cd5", site.keys.single().hex())
+        // No such name, one without signatures, and one whose servers don't answer.
+        val none = mapOf("nosuchname7f3a9" to Problem.MISSING, "humbly" to Problem.UNCONFIRMED, "forever" to Problem.UNAVAILABLE)
+        for ((name, problem) in none) assertEquals(listOf(null to problem), reasons(onThisDevice(name)))
     }
 
     @Test fun aWebsitesKeysHoldNoLongerThanTheirOwnRecord() {

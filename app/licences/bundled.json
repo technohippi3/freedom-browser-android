@@ -10,6 +10,7 @@
     "agent/skills/dweb-domains/wei.md",
     "agent/system_prompt.md",
     "error/error.html",
+    "hns/checkpoint_main.dat",
     "openlv/shell.html",
     "openlv/shim.js",
     "rad/viewer.css",
@@ -18,6 +19,52 @@
     "wallet/provider-icon.png"
   ],
   "components": [
+    {
+      "name": "hnsd",
+      "version": "0cb70e56",
+      "hnsd": "self",
+      "section": "native",
+      "licence": "MIT",
+      "notice": "scripts/build-hnsd.sh builds it, with the libraries that follow, into libhnsd.so. Some files of theirs come from other projects, under other terms or in the public domain: the notices of those follow each licence.",
+      "url": "https://github.com/handshake-org/hnsd",
+      "texts": ["bundled/hnsd/hnsd.txt"]
+    },
+    {
+      "name": "libuv (in hnsd)",
+      "version": "",
+      "hnsd": "uv",
+      "section": "native",
+      "licence": "MIT",
+      "url": "https://github.com/libuv/libuv",
+      "texts": ["bundled/hnsd/libuv.txt"]
+    },
+    {
+      "name": "libsecp256k1 (in hnsd)",
+      "version": "",
+      "hnsd": "secp256k1",
+      "section": "native",
+      "licence": "MIT",
+      "url": "https://github.com/bitcoin-core/secp256k1",
+      "texts": ["bundled/hnsd/secp256k1.txt"]
+    },
+    {
+      "name": "Unbound (in hnsd)",
+      "version": "1.26.3",
+      "hnsd": "unbound",
+      "section": "native",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/NLnetLabs/unbound",
+      "texts": ["bundled/hnsd/unbound.txt"]
+    },
+    {
+      "name": "OpenSSL (in hnsd)",
+      "version": "3.5.10",
+      "hnsd": "openssl",
+      "section": "native",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/openssl/openssl",
+      "texts": ["texts/Apache-2.0.txt"]
+    },
     {
       "name": "Colibri (colibri-stateless)",
       "version": "3.0.3",
@@ -282,6 +329,8 @@
     "libfreedom_mobile_ffi.so": "The Rust crates in native.json, and the C code listed with inCrate",
     "libc4.so": "Colibri and what it links (the components with colibri)",
     "libfreedom_colibri.so": "Freedom's own (swarmnode/src/main/cpp/colibri_jni.c)",
+    "libhnsd.so": "hnsd and what it links (the components with hnsd)",
+    "libfreedom_hnsd.so": "Freedom's own (swarmnode/src/main/cpp/hnsd_jni.c)",
     "libfreedom_jni.so": "Freedom's own (swarmnode/src/main/cpp)",
     "libjnidispatch.so": "JNA (net.java.dev.jna:jna), with libffi (listed)",
     "libandroidx.graphics.path.so": "androidx.graphics:graphics-path",
@@ -290,6 +339,8 @@
     "libsurface_util_jni.so": "androidx.camera:camera-core"
   },
   "optionalNativeLibraries": {
-    "libc4.so": "colibri"
+    "libc4.so": "colibri",
+    "libhnsd.so": "hnsd",
+    "libfreedom_hnsd.so": "hnsd"
   }
 }

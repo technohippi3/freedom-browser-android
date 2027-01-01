@@ -283,6 +283,17 @@
             android:process=":tor" />
 
         <!--
+          The Handshake light node (hnsd) runs in its own `:hns` process:
+          it can't be stopped in any other way than with its process, and a
+          fault in it can't take the browser down. Bound-only — see
+          HnsService.
+        -->
+        <service
+            android:name=".node.HnsService"
+            android:exported="false"
+            android:process=":hns" />
+
+        <!--
           Google backup (#231): keeps the Block Store entry's cloud copy
           end-to-end encrypted while the app isn't open. See PhraseBackupJob.
         -->

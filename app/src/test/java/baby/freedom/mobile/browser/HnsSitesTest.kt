@@ -48,6 +48,7 @@ class HnsSitesTest {
 
     @After fun stop() {
         HnsSites.resetForTest()
+        HnsNode.resetForTest()
         TorRouting.setOverride = real
         TorRouting.resetForTest(supported = null)
     }
@@ -56,7 +57,7 @@ class HnsSitesTest {
         host: String = "sample",
         keys: Set<ByteString> = setOf(key),
         tab: Long = 1,
-        resolver: HttpUrl = "https://resolver.example/dns-query".toHttpUrl(),
+        resolver: HttpUrl? = "https://resolver.example/dns-query".toHttpUrl(),
         renew: (Long) -> Unit = {},
         keysFor: Long = 60_000,
         wanted: () -> Boolean = { true },
@@ -100,6 +101,30 @@ class HnsSitesTest {
         assertFalse(HnsSites.refuses("https://docs.sample/", private = false))
         assertTrue(HnsSites.refuses("https://docs.sample/", private = true))
         assertFalse(HnsSites.refuses("https://example.com/", private = true))
+    }
+
+    @Test fun whatTheNodeCheckedIsAskedForThereAgain() {
+        val records = mapOf(
+            HnsDnsLink.TLSA to listOf(byteArrayOf(3, 1, 1) + key.toByteArray()),
+            HnsDnsLink.A to listOf(address.address),
+            HnsDnsLink.AAAA to emptyList(),
+        )
+        val asked = mutableListOf<Int>()
+        HnsNode.ask = { question ->
+            val type = question[question.size - 3].toInt().also(asked::add)
+            hnsReply(if (type == HnsDnsLink.TLSA) "_443._tcp.sample" else "sample", type, records.getValue(type)).getBody()!!.readByteArray()
+        }
+        assertTrue(open())
+        assertEquals(PageConnection.Handshake, pageConnectionFor("hns://sample/a", errorPage = false, protocol = null))
+        assertTrue(open(resolver = null))
+        assertEquals(PageConnection.HandshakeChecked, pageConnectionFor("hns://sample/a", errorPage = false, protocol = null))
+        assertFalse(HnsSites.checkedHere("hns://www.sample/"))
+        assertEquals(listOf(address), HnsSites.addresses("sample"))
+        assertEquals(emptyList<Int>(), asked)
+        now = 60_000
+        assertEquals(listOf(address), HnsSites.addresses("sample"))
+        assertEquals(records.keys.toList(), asked)
+        assertTrue(HnsSites.checkedHere("hns://sample/"))
     }
 
     @Test fun noWalletPasskeyOrSitePermission() {

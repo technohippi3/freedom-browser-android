@@ -112,6 +112,26 @@ class HnsBrowserTest : HnsBrowser() {
         waitForSwitch(ToggleableState.Off)
     }
 
+    @Test fun theNodeIsOnUntilItIsSwitchedOff() {
+        setBeta(true)
+        val before = runBlocking { settings.hnsOnDevice.first() }
+        val available = HnsNode.available
+        runBlocking { settings.setHnsOnDevice(true) }
+        HnsNode.available = true
+        try {
+            ui.setContent {
+                FreedomTheme { NameResolutionSection(setOf("hns"), EnsRpcConfig(), settings, hnsEnabled = true) }
+            }
+            val row = ui.onNodeWithText(label(R.string.hns_node_title))
+            assertEquals(ToggleableState.On, row.fetchSemanticsNode().config[SemanticsProperties.ToggleableState])
+            row.performClick()
+            ui.waitUntil(10_000L) { !runBlocking { settings.hnsOnDevice.first() } }
+        } finally {
+            HnsNode.available = available
+            runBlocking { settings.setHnsOnDevice(before) }
+        }
+    }
+
     @Test fun resolversAreAddedTestedOrderedAndRemovedWhileOff() {
         setBeta(false)
         val asked = java.util.concurrent.CopyOnWriteArrayList<String>()

@@ -28,6 +28,11 @@
     native <methods>;
 }
 
+# hnsd_jni.c resolves Java_baby_freedom_swarm_HnsdNative_run.
+-keepclasseswithmembernames class baby.freedom.swarm.HnsdNative {
+    native <methods>;
+}
+
 # ant_jni.c's chain transport calls SpendGuard.admit(String) by name from
 # JNI_OnLoad-resolved refs (#116). Renamed or stripped, it can't find the
 # gate and refuses every broadcast — safe, but no stamp could be bought.

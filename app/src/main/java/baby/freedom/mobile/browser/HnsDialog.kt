@@ -56,7 +56,8 @@ internal fun HnsDialog(
     val tor by settings.torEnabled.collectAsState(initial = null)
     val external by settings.externalIpfsGateway.collectAsState(initial = null)
     val saved = settings.hnsResolvers.collectAsState(initial = null).value
-    if (enabled == null || tor == null || external == null || saved == null) {
+    val onDevice = settings.hnsOnDevice.collectAsState(initial = null).value
+    if (enabled == null || tor == null || external == null || saved == null || onDevice == null) {
         LifecycleEventEffect(Lifecycle.Event.ON_STOP) { onDismiss() }
         return
     }
@@ -73,7 +74,8 @@ internal fun HnsDialog(
     }
 
     val calls = LocalHnsCalls.current
-    HnsPrompt(address, { enabled == true && allowed() }, onDismiss, onOpen, saved, onSettings) { name, servers, clock ->
+    val node = onDevice && HnsNode.available
+    HnsPrompt(address, { enabled == true && allowed() }, onDismiss, onOpen, saved, onSettings, node) { name, servers, clock ->
         HnsResolver.resolve(name, servers, clock, calls)
     }
 }
@@ -91,7 +93,8 @@ internal fun HnsPrompt(
     onOpen: (uri: String, site: HnsSites.Site?) -> Unit,
     resolvers: List<String> = emptyList(),
     onSettings: (() -> Unit)? = null,
-    resolve: suspend (String, List<HttpUrl>, () -> Long) -> HnsResolver.Attested,
+    node: Boolean = false,
+    resolve: suspend (String, List<HttpUrl?>, () -> Long) -> HnsResolver.Attested,
 ) {
     val scope = rememberCoroutineScope()
     fun dismiss() {
@@ -104,11 +107,14 @@ internal fun HnsPrompt(
     var input by remember { mutableStateOf(saved.firstOrNull().orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var attested by remember { mutableStateOf<HnsResolver.Attested?>(null) }
-    var problems by remember { mutableStateOf(emptyList<Pair<String, Problem>>()) }
+    var problems by remember { mutableStateOf(emptyList<Pair<String?, Problem>>()) }
     // The others are a fallback for the first saved one. An address typed for this visit is asked alone.
     val servers = HnsResolver.endpoint(input)?.let { first ->
         if (input == saved.firstOrNull()) saved.mapNotNull(HnsResolver::endpoint) else listOf(first)
     }.orEmpty()
+    // Only the user's own tap sends a lookup to a resolver instead, never a failure.
+    var onDevice by remember { mutableStateOf(node) }
+    val asked = if (onDevice) listOf(null) else servers
     val current = attested
     // The action changes in place. A second tap meant for lookup must not open IPFS.
     val tap = if (current != null) rememberArmedTapGuard(current) else null
@@ -123,8 +129,8 @@ internal fun HnsPrompt(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (current == null) {
-                    Text(stringResource(R.string.hns_explain))
-                    OutlinedTextField(
+                    Text(stringResource(if (onDevice) R.string.hns_node_explain else R.string.hns_explain))
+                    if (!onDevice) OutlinedTextField(
                         value = input,
                         onValueChange = {
                             input = it.trim().take(513)
@@ -137,26 +143,34 @@ internal fun HnsPrompt(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                         isError = input.isNotEmpty() && servers.isEmpty(),
                     )
-                    if (servers.size > 1) {
+                    if (!onDevice && servers.size > 1) {
                         Text(stringResource(R.string.hns_fallback, servers.drop(1).joinToString { it.host }))
                     }
                     for ((host, problem) in problems) {
-                        val message = stringResource(problem.messageId())
-                        Text(if (problems.size == 1) message else stringResource(R.string.hns_problem_at, host, message))
+                        val message = stringResource(problem.messageId(onDevice = host == null))
+                        Text(if (host == null || problems.size == 1) message else stringResource(R.string.hns_problem_at, host, message))
                     }
-                    if (saved.isEmpty() && onSettings != null) {
+                    if (onDevice) {
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                onDevice = false
+                                problems = emptyList()
+                            },
+                        ) { Text(stringResource(R.string.hns_ask_resolver)) }
+                    } else if (saved.isEmpty() && onSettings != null) {
                         Text(stringResource(R.string.hns_no_resolver))
                         SettingsButton(onSettings)
                     }
                 } else {
                     when (val answer = current.answer) {
                         is HnsDnsLink.Answer -> {
-                            Text(stringResource(R.string.hns_disclosure, current.host))
+                            Text(current.host?.let { stringResource(R.string.hns_disclosure, it) } ?: stringResource(R.string.hns_node_disclosure))
                             Text(answer.uri + address.tail)
                             if (answer.ipns) Text(stringResource(R.string.hns_ipns_note))
                         }
                         is HnsSites.Site -> {
-                            Text(stringResource(R.string.hns_site_disclosure, current.host))
+                            Text(current.host?.let { stringResource(R.string.hns_site_disclosure, it) } ?: stringResource(R.string.hns_node_site_disclosure))
                             Text(stringResource(R.string.hns_title, address.host + address.tail))
                             Text(stringResource(R.string.hns_site_address, answer.addresses.joinToString { it.hostAddress.orEmpty() }))
                             for (key in answer.keys) Text(stringResource(R.string.hns_site_fingerprint, key.hex()))
@@ -170,9 +184,9 @@ internal fun HnsPrompt(
         confirmButton = {
             TextButton(
                 modifier = if (tap == null) Modifier else Modifier.hnsConfirmationPress(tap),
-                enabled = servers.isNotEmpty() && !busy && (tap == null || tap.armed),
+                enabled = asked.isNotEmpty() && !busy && (tap == null || tap.armed),
                 onClick = {
-                    if (servers.isEmpty() || busy || current != attested) return@TextButton
+                    if (asked.isEmpty() || busy || current != attested) return@TextButton
                     if (!allowed()) {
                         dismiss()
                         return@TextButton
@@ -191,7 +205,7 @@ internal fun HnsPrompt(
                         problems = emptyList()
                         scope.launch {
                             try {
-                                attested = resolve(address.host, servers, SystemClock::elapsedRealtime)
+                                attested = resolve(address.host, asked, SystemClock::elapsedRealtime)
                             } catch (none: HnsResolver.Unanswered) {
                                 problems = none.reasons
                             } finally {
@@ -216,12 +230,12 @@ internal fun HnsPrompt(
 internal fun Modifier.hnsConfirmationPress(tap: ArmedTapGuard): Modifier =
     restartsTapGuard(tap.guard).protectedPress(tap)
 
-internal fun Problem.messageId() = when (this) {
-    Problem.UNAVAILABLE -> R.string.hns_outage
-    Problem.REFUSED -> R.string.hns_refused
-    Problem.INVALID -> R.string.hns_invalid_reply
-    Problem.UNCONFIRMED -> R.string.hns_unconfirmed
-    Problem.MISSING -> R.string.hns_missing
+internal fun Problem.messageId(onDevice: Boolean = false) = when (this) {
+    Problem.UNAVAILABLE -> if (onDevice) R.string.hns_node_outage else R.string.hns_outage
+    Problem.REFUSED -> if (onDevice) R.string.hns_node_outage else R.string.hns_refused
+    Problem.INVALID -> if (onDevice) R.string.hns_node_outage else R.string.hns_invalid_reply
+    Problem.UNCONFIRMED -> if (onDevice) R.string.hns_node_unsigned else R.string.hns_unconfirmed
+    Problem.MISSING -> if (onDevice) R.string.hns_node_missing else R.string.hns_missing
     Problem.UNSUPPORTED -> R.string.hns_unsupported
     Problem.CONFLICT -> R.string.hns_conflict
     Problem.WEBSITE -> R.string.hns_site_unsupported

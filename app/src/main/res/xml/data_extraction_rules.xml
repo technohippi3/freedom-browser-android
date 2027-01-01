@@ -62,8 +62,8 @@
   makes a new profile and key pair when `keys/radicle` is missing, as
   after Remove wallet; freedom-ipfs and Arti rebuild their state.
   What does travel under `files/` carries no key: the ad-block lists,
-  the update check, Colibri's and Myotis's name-independent chain state,
-  and the publish history.
+  the update check, Colibri's, Myotis's and hnsd's name-independent chain
+  state, and the publish history.
   The wallet vault (KeystoreVaultStore) needs no rule: it lives in
   `noBackupFilesDir` (`no_backup/wallet/vault.json`), which no backup
   domain includes, under its own Keystore key (`freedom.wallet.vault`,

@@ -178,7 +178,7 @@ internal object HnsDnsLink {
         }
     }
 
-    /** AD reflects the chosen resolver's assertion. This client does not verify the name. */
+    /** AD is the word of whoever was asked: a resolver, or the node on this device, which has checked the name. */
     fun parse(owner: String, wanted: Int, wire: ByteArray, startMs: Long, ageSeconds: Long): Records {
         if (wire.size !in 12..MAX_BYTES || ageSeconds !in 0..Int.MAX_VALUE.toLong()) throw Failure(Problem.INVALID)
         val input = DataInputStream(wire.inputStream())

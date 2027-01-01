@@ -3,7 +3,7 @@
 # they were just built or restored from release.yml's cache (#309), so a
 # stale or wrong artefact fails the job instead of shipping:
 #
-#   scripts/check-native-libs.sh <jniLibs dir> <abi>... [--colibri]
+#   scripts/check-native-libs.sh <jniLibs dir> <abi>... [--colibri | --hnsd]
 #
 # For each <abi> (arm64-v8a, x86_64), <jniLibs dir>/<abi>/ must hold:
 #   - libfreedom_mobile_ffi.so for that ABI's architecture, with its SONAME,
@@ -12,20 +12,25 @@
 #     the generated bindings call;
 #   - with --colibri, libc4.so for that ABI's architecture instead (the
 #     Colibri verifier, scripts/build-colibri.sh), exporting the c4_*
-#     functions swarmnode/src/main/cpp/colibri_jni.c calls.
+#     functions swarmnode/src/main/cpp/colibri_jni.c calls;
+#   - with --hnsd, libhnsd.so instead (the Handshake light node,
+#     scripts/build-hnsd.sh), which exports hnsd_main only and needs no
+#     library that isn't part of Android.
 #
 # Uses the NDK's llvm-nm/llvm-readelf (ANDROID_NDK_ROOT or
 # ANDROID_NDK_HOME), else whatever llvm-nm/nm and llvm-readelf/readelf are
 # on PATH.
 set -euo pipefail
 
-DIR="${1:?usage: $0 <jniLibs dir> <abi>... [--colibri]}"
+DIR="${1:?usage: $0 <jniLibs dir> <abi>... [--colibri | --hnsd]}"
 shift
 COLIBRI=0
+HNSD=0
 ABIS=()
 for a in "$@"; do
   case "$a" in
     --colibri) COLIBRI=1 ;;
+    --hnsd) HNSD=1 ;;
     arm64-v8a|x86_64) ABIS+=("$a") ;;
     *) echo "check-native-libs: unknown ABI $a" >&2; exit 1 ;;
   esac
@@ -70,6 +75,14 @@ for abi in "${ABIS[@]}"; do
       c4_req_set_response c4_req_set_error c4_set_storage_config \
       c4_get_file_storage_plugin c4_get_current_version_number \
       c4_rpc_set_min_latest_block_ts
+  elif [ "$HNSD" = 1 ]; then
+    so="$DIR/$abi/libhnsd.so"
+    [ -f "$so" ] || fail "$so not found"
+    check_arch "$so" "$abi"
+    exports="$("$NM" -D --defined-only "$so" | awk '{print $NF}')"
+    [ "$exports" = hnsd_main ] || fail "$so exports other names than hnsd_main: $exports"
+    needs="$("$READELF" -d "$so" | sed -n 's/.*NEEDED.*\[\(.*\)\].*/\1/p' | grep -v -x -e libc.so -e libdl.so -e libm.so -e liblog.so || true)"
+    [ -z "$needs" ] || fail "$so needs $needs"
   else
     so="$DIR/$abi/libfreedom_mobile_ffi.so"
     [ -f "$so" ] || fail "$so not found"

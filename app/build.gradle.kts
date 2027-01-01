@@ -493,7 +493,8 @@ abstract class GenerateLicences : DefaultTask() {
         // bundle and the filter lists. A component in an optional library
         // (Colibri's, in libc4.so, which a local build may leave out) is
         // listed only when this build ships that library, but checked
-        // either way.
+        // either way. Only its texts can be missing until then: hnsd's come
+        // out of its sources with the library (scripts/build-hnsd.sh).
         val so = mergedNativeLibs.get().asFile.walkTopDown().filter { it.isFile && it.name.endsWith(".so") }.mapTo(sortedSetOf()) { it.name }
         val optional = bundled["optionalNativeLibraries"] as Map<String, String>
         for (c in bundled["components"] as List<Map<String, Any?>>) {
@@ -504,7 +505,7 @@ abstract class GenerateLicences : DefaultTask() {
                 // "GPL-3.0"), a project's own licence file by the licence.
                 val title = if (path.startsWith("texts/")) path.removePrefix("texts/").removeSuffix(".txt") else c["licence"] as String
                 readText(path)?.let { text(title, it) }
-                    ?: null.also { problems += "app/licences/$path (for $name) is missing" }
+                    ?: null.also { if (shipped) problems += "app/licences/$path (for $name) is missing" }
             }
             if (c["colibri"] == "self" && "v${c["version"]}" != colibriRef) {
                 problems += "app/licences/bundled.json has Colibri ${c["version"]}, release.yml pins COLIBRI_REF $colibriRef: " +

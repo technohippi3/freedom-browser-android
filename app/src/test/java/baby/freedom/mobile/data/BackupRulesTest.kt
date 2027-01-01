@@ -130,6 +130,8 @@ class BackupRulesTest {
             "File(app.filesDir, if (suffix.isEmpty()) \"colibri\" else \"colibri-\$suffix\")",
         // The light client's chain sync state.
         "app/src/main/java/baby/freedom/mobile/node/MyotisService.kt" to "filesDir.resolve(\"myotis\")",
+        // The Handshake node's block headers.
+        "app/src/main/java/baby/freedom/mobile/node/HnsService.kt" to "filesDir.resolve(\"hns\")",
         "app/src/main/java/baby/freedom/mobile/browser/Adblock.kt" to "File(app.filesDir, \"adblock\")",
         "app/src/main/java/baby/freedom/mobile/browser/AppUpdates.kt" to "File(app.filesDir, \"app-update\")",
         "app/src/main/java/baby/freedom/mobile/browser/Publish.kt" to "filesDir, \"publish/history.json\")",

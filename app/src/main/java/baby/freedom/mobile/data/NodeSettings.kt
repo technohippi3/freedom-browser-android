@@ -864,18 +864,23 @@ class NodeSettings private constructor(
         }
     }
 
-    /** Only Settings writes this preference. Overrides and answers stay in the visit dialog. */
-    val hnsResolverUrl: Flow<String> = store.data.map { prefs ->
-        prefs[Keys.HNS_RESOLVER_URL]?.takeIf { HnsResolver.endpoint(it) != null }.orEmpty()
+    /**
+     * The saved Handshake resolvers, in the order to ask them. Only Settings
+     * writes them. Overrides and answers stay in the visit dialog.
+     */
+    val hnsResolvers: Flow<List<String>> = store.data.map(::readHnsResolvers)
+
+    /** An address that can't be used is dropped, and so is a second copy or one too many. */
+    suspend fun editHnsResolvers(change: (List<String>) -> List<String>) {
+        store.edit { prefs ->
+            val urls = HnsResolver.usable(change(readHnsResolvers(prefs)))
+            if (urls.isEmpty()) prefs.remove(Keys.HNS_RESOLVER_URL) else prefs[Keys.HNS_RESOLVER_URL] = urls.joinToString(" ")
+        }
     }
 
-    suspend fun setHnsResolverUrl(url: String): Boolean {
-        if (url.isNotEmpty() && HnsResolver.endpoint(url) == null) return false
-        store.edit { prefs ->
-            if (url.isEmpty()) prefs.remove(Keys.HNS_RESOLVER_URL) else prefs[Keys.HNS_RESOLVER_URL] = url
-        }
-        return true
-    }
+    // One address without the separator is what the first version of this setting saved.
+    private fun readHnsResolvers(prefs: Preferences): List<String> =
+        HnsResolver.usable(prefs[Keys.HNS_RESOLVER_URL].orEmpty().split(' '))
 
     private object Keys {
         val HNS_ENABLED = booleanPreferencesKey("hns_enabled")

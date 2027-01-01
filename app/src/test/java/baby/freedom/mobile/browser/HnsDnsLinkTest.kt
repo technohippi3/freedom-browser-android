@@ -420,7 +420,7 @@ class HnsDnsLinkTest {
             fun ask(response: MockResponse): Reply {
                 server.enqueue(response)
                 val call = client.newCall(Request.Builder().url(server.url("/dns-query")).build())
-                return runBlocking { HnsResolver.request(owner, call, 0) }
+                return runBlocking { HnsResolver.request(call) { wire, age -> HnsDnsLink.parse(owner, wire, 0, age) } }
             }
             fun ok() = MockResponse().setHeader("Content-Type", "application/dns-message")
                 .setBody(Buffer().write(reply()))

@@ -29,7 +29,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import baby.freedom.mobile.R
 import baby.freedom.mobile.browser.HnsDnsLink.Problem
 import baby.freedom.mobile.data.NodeSettings
-import java.io.IOException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import okhttp3.Call
@@ -44,6 +43,7 @@ internal fun HnsDialog(
     address: HnsDnsLink.Address,
     allowed: () -> Boolean,
     onDismiss: () -> Unit,
+    onSettings: () -> Unit,
     onOpen: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -52,7 +52,7 @@ internal fun HnsDialog(
     val enabled by settings.hnsEnabled.collectAsState(initial = null)
     val tor by settings.torEnabled.collectAsState(initial = null)
     val external by settings.externalIpfsGateway.collectAsState(initial = null)
-    val saved = settings.hnsResolverUrl.collectAsState(initial = null).value
+    val saved = settings.hnsResolvers.collectAsState(initial = null).value
     if (enabled == null || tor == null || external == null || saved == null) {
         LifecycleEventEffect(Lifecycle.Event.ON_STOP) { onDismiss() }
         return
@@ -64,14 +64,20 @@ internal fun HnsDialog(
             onDismissRequest = onDismiss,
             text = { Text(stringResource(message)) },
             confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) } },
+            dismissButton = if (enabled == false) ({ SettingsButton(onSettings) }) else null,
         )
         return
     }
 
     val calls = LocalHnsCalls.current
-    HnsPrompt(address, { enabled == true && allowed() }, onDismiss, onOpen, saved) { root, url, clock ->
-        HnsResolver.resolveWith(root, url, clock, calls)
+    HnsPrompt(address, { enabled == true && allowed() }, onDismiss, onOpen, saved, onSettings) { name, servers, clock ->
+        HnsResolver.resolve(name, servers, clock, calls)
     }
+}
+
+@Composable
+private fun SettingsButton(onSettings: () -> Unit) {
+    TextButton(onClick = onSettings) { Text(stringResource(R.string.hns_open_settings)) }
 }
 
 @Composable
@@ -80,8 +86,9 @@ internal fun HnsPrompt(
     allowed: () -> Boolean,
     onDismiss: () -> Unit,
     onOpen: (String) -> Unit,
-    initialResolver: String = "",
-    resolve: suspend (String, HttpUrl, () -> Long) -> HnsDnsLink.Answer,
+    resolvers: List<String> = emptyList(),
+    onSettings: (() -> Unit)? = null,
+    resolve: suspend (String, List<HttpUrl>, () -> Long) -> HnsResolver.Attested,
 ) {
     val scope = rememberCoroutineScope()
     fun dismiss() {
@@ -89,13 +96,17 @@ internal fun HnsPrompt(
         onDismiss()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { dismiss() }
-    // Seed once per prompt. A preference update must never replace the selected resolver mid-visit.
-    var input by remember { mutableStateOf(initialResolver) }
+    // Read once per prompt. A preference update must never replace the selected resolvers mid-visit.
+    val saved = remember { resolvers }
+    var input by remember { mutableStateOf(saved.firstOrNull().orEmpty()) }
     var busy by remember { mutableStateOf(false) }
-    var answer by remember { mutableStateOf<HnsDnsLink.Answer?>(null) }
-    var problem by remember { mutableStateOf<Problem?>(null) }
-    val endpoint = HnsResolver.endpoint(input)
-    val current = answer
+    var attested by remember { mutableStateOf<HnsResolver.Attested?>(null) }
+    var problems by remember { mutableStateOf(emptyList<Pair<String, Problem>>()) }
+    // The others are a fallback for the first saved one. An address typed for this visit is asked alone.
+    val servers = HnsResolver.endpoint(input)?.let { first ->
+        if (input == saved.firstOrNull()) saved.mapNotNull(HnsResolver::endpoint) else listOf(first)
+    }.orEmpty()
+    val current = attested
     // The action changes in place. A second tap meant for lookup must not open IPFS.
     val tap = if (current != null) rememberArmedTapGuard(current) else null
 
@@ -108,25 +119,35 @@ internal fun HnsPrompt(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (current == null || endpoint == null) {
+                if (current == null) {
                     Text(stringResource(R.string.hns_explain))
                     OutlinedTextField(
                         value = input,
                         onValueChange = {
-                            input = it.take(513)
-                            problem = null
+                            input = it.trim().take(513)
+                            problems = emptyList()
                         },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !busy,
                         singleLine = true,
                         label = { Text(stringResource(R.string.hns_resolver)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                        isError = input.isNotEmpty() && endpoint == null,
+                        isError = input.isNotEmpty() && servers.isEmpty(),
                     )
-                    problem?.let { Text(stringResource(it.messageId())) }
+                    if (servers.size > 1) {
+                        Text(stringResource(R.string.hns_fallback, servers.drop(1).joinToString { it.host }))
+                    }
+                    for ((host, problem) in problems) {
+                        val message = stringResource(problem.messageId())
+                        Text(if (problems.size == 1) message else stringResource(R.string.hns_problem_at, host, message))
+                    }
+                    if (saved.isEmpty() && onSettings != null) {
+                        Text(stringResource(R.string.hns_no_resolver))
+                        SettingsButton(onSettings)
+                    }
                 } else {
-                    Text(stringResource(R.string.hns_disclosure, endpoint.host))
-                    Text(stringResource(R.string.hns_content, current.content + address.tail))
+                    Text(stringResource(R.string.hns_disclosure, current.host))
+                    Text(stringResource(R.string.hns_content, current.answer.content + address.tail))
                     tap?.let { ObscuredTapNotice(it) }
                 }
             }
@@ -135,31 +156,29 @@ internal fun HnsPrompt(
         confirmButton = {
             TextButton(
                 modifier = if (tap == null) Modifier else Modifier.hnsConfirmationPress(tap),
-                enabled = endpoint != null && !busy && (tap == null || tap.armed),
+                enabled = servers.isNotEmpty() && !busy && (tap == null || tap.armed),
                 onClick = {
-                    if (endpoint == null || busy || current != answer) return@TextButton
+                    if (servers.isEmpty() || busy || current != attested) return@TextButton
                     if (!allowed()) {
                         dismiss()
                         return@TextButton
                     }
                     if (current != null) {
                         if (tap?.guard?.accepts() != true) return@TextButton
-                        if (SystemClock.elapsedRealtime() >= current.expiresMs) {
-                            answer = null
-                            problem = Problem.EXPIRED
+                        if (SystemClock.elapsedRealtime() >= current.answer.expiresMs) {
+                            attested = null
+                            problems = listOf(current.host to Problem.EXPIRED)
                         } else {
-                            onOpen("ipfs://" + current.content + address.tail)
+                            onOpen("ipfs://" + current.answer.content + address.tail)
                         }
                     } else {
                         busy = true
-                        problem = null
+                        problems = emptyList()
                         scope.launch {
                             try {
-                                answer = resolve(address.host, endpoint, SystemClock::elapsedRealtime)
-                            } catch (failure: HnsDnsLink.Failure) {
-                                problem = failure.problem
-                            } catch (_: IOException) {
-                                problem = Problem.UNAVAILABLE
+                                attested = resolve(address.host, servers, SystemClock::elapsedRealtime)
+                            } catch (none: HnsResolver.Unanswered) {
+                                problems = none.reasons
                             } finally {
                                 busy = false
                             }
@@ -181,7 +200,7 @@ internal fun HnsPrompt(
 internal fun Modifier.hnsConfirmationPress(tap: ArmedTapGuard): Modifier =
     restartsTapGuard(tap.guard).protectedPress(tap)
 
-private fun Problem.messageId() = when (this) {
+internal fun Problem.messageId() = when (this) {
     Problem.UNAVAILABLE -> R.string.hns_outage
     Problem.REFUSED -> R.string.hns_refused
     Problem.INVALID -> R.string.hns_invalid_reply

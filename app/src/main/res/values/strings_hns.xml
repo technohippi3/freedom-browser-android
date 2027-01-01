@@ -6,12 +6,24 @@
     <string name="hns_bad_address">Enter hns:// and a Handshake name. Ordinary domain endings such as .com and reserved names are not looked up.</string>
     <string name="hns_unavailable">Handshake requires a regular tab, Tor off and the built-in IPFS node.</string>
     <string name="hns_explain">Look for an IPFS site on Handshake. The resolver sees the name and may see your IP address. System DNS and any configured proxy can see the resolver host. Changes here apply only to this visit.</string>
-    <string name="hns_resolver_setting">Handshake resolver</string>
-    <string name="hns_resolver_help">The resolver supplies the destination for each name. Save its URL to fill it in on future visits. Freedom stores this URL as plain text in settings. Leave out keys and tokens. Saving sends no request.</string>
+    <string name="hns_resolvers">Handshake resolvers</string>
+    <string name="hns_resolvers_help">DNS-over-HTTPS servers that supply the destination for each name. Freedom asks them in this order. It goes on to the next one only if a server is down, declines or gives no authenticated answer. They are stored as plain text, so leave out keys and tokens.</string>
+    <string name="hns_resolvers_failed">Could not save the change. Try again.</string>
+    <string name="hns_resolver_add">Add resolver</string>
+    <string name="hns_resolver_add_subtitle">Your own server or one you trust</string>
+    <string name="hns_resolver_placeholder" translatable="false">https://resolver.example/dns-query</string>
+    <string name="hns_resolver_hint">Test asks the server for the key of the Handshake root. It sends no name.</string>
     <string name="hns_resolver_invalid">Enter the HTTPS URL of a public server, with a path and no credentials, query or fragment.</string>
-    <string name="hns_resolver_forget">Forget resolver</string>
-    <string name="hns_resolver_failed">Could not update the saved resolver. Try again.</string>
+    <string name="hns_resolver_duplicate">This resolver is already in the list.</string>
+    <string name="hns_test_works">Works: it answers from the Handshake root</string>
+    <string name="hns_test_other_root">It answers, but not from the Handshake root</string>
     <string name="hns_resolver">Handshake DNS over HTTPS URL</string>
+    <string name="hns_no_resolver">No resolver is saved. Enter one for this visit or save one in Settings.</string>
+    <string name="hns_open_settings">Open Settings</string>
+    <!-- %1$s: one host, or several separated by commas -->
+    <string name="hns_fallback">If it gives no answer, these are asked next: %1$s</string>
+    <!-- Several resolvers were asked. %1$s: host, %2$s: why it gave no answer (hns_outage, hns_refused, …) -->
+    <string name="hns_problem_at" translatable="false">%1$s: %2$s</string>
     <string name="hns_lookup">Look up name</string>
     <string name="hns_looking_up">Looking up…</string>
     <string name="hns_disclosure">Resolver-attested: %1$s supplied this content ID. Freedom has not independently verified the name. Opening it may share the content ID and your IP address with routing services, HTTP providers and IPFS peers.</string>

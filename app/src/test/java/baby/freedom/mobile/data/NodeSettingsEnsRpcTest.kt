@@ -57,34 +57,49 @@ class NodeSettingsEnsRpcTest {
         assertFalse(settings.hnsEnabled.first())
     }
 
+    private fun hnsResolvers() = runBlocking { settings.hnsResolvers.first() }
+    private val savedResolver = stringPreferencesKey("hns_resolver_url")
+
     @Test
-    fun `saving and forgetting a resolver leave the Handshake switch alone`() = runBlocking {
-        val url = "https://resolver.example:8443/dns-query"
-        assertEquals("", settings.hnsResolverUrl.first())
-        assertTrue(settings.setHnsResolverUrl(url))
+    fun `saving and removing resolvers leave the Handshake switch alone`() = runBlocking {
+        val urls = listOf("https://b.example:8443/dns-query", "https://a.example/q")
+        assertEquals(emptyList<String>(), hnsResolvers())
+        for (url in urls) settings.editHnsResolvers { it + url }
         val reopened = NodeSettings.forTesting(settingsFile, chains, keys)
-        assertEquals(url, reopened.hnsResolverUrl.first())
+        assertEquals(urls, reopened.hnsResolvers.first())
         assertFalse(reopened.hnsEnabled.first())
         reopened.setHnsEnabled(true)
-        assertEquals(url, settings.hnsResolverUrl.first())
-        assertTrue(reopened.setHnsResolverUrl(""))
+        reopened.editHnsResolvers { it.reversed() }
+        assertEquals(urls.reversed(), hnsResolvers())
+        for (url in urls) settings.editHnsResolvers { it - url }
         assertTrue(settings.hnsEnabled.first())
-        assertEquals("", settings.hnsResolverUrl.first())
-        assertTrue(settingsFile.state.value.asMap().keys.none { it.name == "hns_resolver_url" })
+        assertEquals(emptyList<String>(), hnsResolvers())
+        assertTrue(settingsFile.state.value.asMap().keys.none { it.name == savedResolver.name })
     }
 
     @Test
-    fun `an invalid resolver cannot overwrite or prefill a saved address`() = runBlocking {
+    fun `the one address saved before there was a list comes first in it`() = runBlocking {
+        val old = "https://resolver.example/dns-query"
+        settingsFile.state.value = mutablePreferencesOf(savedResolver to old)
+        assertEquals(listOf(old), hnsResolvers())
+        settings.editHnsResolvers { it + "https://other.example/q" }
+        assertEquals(listOf(old, "https://other.example/q"), hnsResolvers())
+    }
+
+    @Test
+    fun `only usable resolvers are kept, each once and no more than five`() = runBlocking {
         val url = "https://resolver.example/dns-query"
-        assertTrue(settings.setHnsResolverUrl(url))
+        settings.editHnsResolvers { listOf(url) }
         for (bad in listOf("http://a.example/q", "https://user@a.example/q", "https://a.example",
             "https://a.example/q?dns=abc", "https://a.example/q#fragment", "https://service.onion/q",
-            "https://a.example/" + "q".repeat(495), " ")) {
-            assertFalse(settings.setHnsResolverUrl(bad))
-            assertEquals(url, settings.hnsResolverUrl.first())
+            "https://a.example/" + "q".repeat(495), " ", "", url)) {
+            settings.editHnsResolvers { it + bad }
+            assertEquals(bad, listOf(url), hnsResolvers())
         }
-        settingsFile.state.value = mutablePreferencesOf(stringPreferencesKey("hns_resolver_url") to "http://a.example/q")
-        assertEquals("", settings.hnsResolverUrl.first())
+        settings.editHnsResolvers { it + List(9) { n -> "https://$n.example/q" } }
+        assertEquals(listOf(url) + List(4) { "https://$it.example/q" }, hnsResolvers())
+        settingsFile.state.value = mutablePreferencesOf(savedResolver to "http://a.example/q")
+        assertEquals(emptyList<String>(), hnsResolvers())
     }
 
     private fun config() = runBlocking { settings.ensRpcConfig.first() }

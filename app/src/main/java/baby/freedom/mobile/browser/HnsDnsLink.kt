@@ -71,8 +71,17 @@ internal object HnsDnsLink {
 
     /** [aliased]: the records belong to another name, which a CNAME here points to. */
     data class Reply(val links: List<String>, val expiresMs: Long, val aliased: Boolean = false)
+
+    /** The data of the records asked for, as they came. */
+    class Records(val data: List<ByteArray>, val expiresMs: Long, val aliased: Boolean)
+
+    const val TXT = 16
+    const val DNSKEY = 48
     data class Answer(val content: String, val expiresMs: Long)
-    enum class Problem { UNAVAILABLE, REFUSED, INVALID, UNCONFIRMED, MISSING, UNSUPPORTED, CONFLICT, EXPIRED }
+    /** [conclusive]: an authenticated answer about the name, so that no other resolver is asked. */
+    enum class Problem(val conclusive: Boolean = false) {
+        UNAVAILABLE, REFUSED, INVALID, UNCONFIRMED, MISSING(true), UNSUPPORTED(true), CONFLICT(true), EXPIRED,
+    }
     class Failure(val problem: Problem) : Exception()
 
     /** Both owners must give conclusive replies. A failed query is never an empty RRset. */
@@ -99,27 +108,46 @@ internal object HnsDnsLink {
     }
 
     /** RFC 8484 GET with a zero ID. Request AD, without requesting DNSSEC records. */
-    fun query(owner: String): ByteArray {
-        require(isHost(owner.removePrefix("_dnslink.")))
+    fun query(owner: String, type: Int = TXT): ByteArray {
+        require(owner.isEmpty() || isHost(owner.removePrefix("_dnslink.")))
         val bytes = ByteArrayOutputStream()
         with(DataOutputStream(bytes)) {
             writeShort(0)
             writeShort(0x0120)
             writeShort(1)
             repeat(3) { writeShort(0) }
-            owner.split('.').forEach {
+            if (owner.isNotEmpty()) owner.split('.').forEach {
                 writeByte(it.length)
                 writeBytes(it)
             }
             writeByte(0)
-            writeShort(16) // TXT
+            writeShort(type)
             writeShort(1) // IN
         }
         return bytes.toByteArray()
     }
 
-    /** AD reflects the chosen resolver's assertion. This client does not verify the name. */
+    /** The DNSLink records of a TXT reply. */
     fun parse(owner: String, wire: ByteArray, startMs: Long, ageSeconds: Long): Reply {
+        val records = parse(owner, TXT, wire, startMs, ageSeconds)
+        return Reply(records.data.map(::text).filter { it.startsWith("dnslink=") }, records.expiresMs, records.aliased)
+    }
+
+    private fun text(record: ByteArray): String {
+        if (record.isEmpty()) throw Failure(Problem.INVALID)
+        return buildString {
+            var at = 0
+            while (at < record.size) {
+                val end = at + 1 + record[at].toUByte().toInt()
+                if (end > record.size) throw Failure(Problem.INVALID)
+                append(record.copyOfRange(at + 1, end).toString(Charsets.US_ASCII))
+                at = end
+            }
+        }
+    }
+
+    /** AD reflects the chosen resolver's assertion. This client does not verify the name. */
+    fun parse(owner: String, wanted: Int, wire: ByteArray, startMs: Long, ageSeconds: Long): Records {
         if (wire.size !in 12..MAX_BYTES || ageSeconds !in 0..Int.MAX_VALUE.toLong()) throw Failure(Problem.INVALID)
         val input = DataInputStream(wire.inputStream())
         fun word() = input.readUnsignedShort()
@@ -137,7 +165,7 @@ internal object HnsDnsLink {
             val count = word()
             val authority = word()
             val additional = word()
-            val question = query(owner).drop(12).toByteArray()
+            val question = query(owner, wanted).drop(12).toByteArray()
             checkWire(bytes(question.size).contentEquals(question))
             val status = flags and 15
             if (status == 5) throw Failure(Problem.REFUSED)
@@ -177,11 +205,11 @@ internal object HnsDnsLink {
                 return name.toString()
             }
             val aliases = mutableMapOf<String, String>()
-            val texts = mutableListOf<Pair<String, String>>()
+            val records = mutableListOf<Pair<String, ByteArray>>()
             repeat(count) {
                 val at = name()
                 val type = word()
-                checkWire((type == 5 || type == 16) && word() == 1)
+                checkWire((type == 5 || type == wanted) && word() == 1)
                 // The shortest lifetime applies to the entire reply, including non-links.
                 limit(input.readInt())
                 val size = word()
@@ -190,15 +218,7 @@ internal object HnsDnsLink {
                     checkWire(aliases.put(at, name()) == null && left - input.available() == size)
                     return@repeat
                 }
-                val data = DataInputStream(bytes(size).inputStream())
-                checkWire(data.available() > 0)
-                texts += at to buildString {
-                    while (data.available() != 0) {
-                        val part = ByteArray(data.readUnsignedByte())
-                        data.readFully(part)
-                        append(part.toString(Charsets.US_ASCII))
-                    }
-                }
+                records += at to bytes(size)
             }
             // A recursive resolver sends the whole chain. Never ask again for an alias.
             val chain = mutableListOf(question.dropLast(4).toByteArray().toString(Charsets.ISO_8859_1))
@@ -208,9 +228,8 @@ internal object HnsDnsLink {
                 chain += next
                 if (chain.size > 1 + MAX_ALIASES) throw Failure(Problem.UNSUPPORTED)
             }
-            checkWire(aliases.isEmpty() && texts.all { it.first == chain.last() })
-            checkWire(status == 0 || texts.isEmpty())
-            val result = texts.map { it.second }.filter { it.startsWith("dnslink=") }
+            checkWire(aliases.isEmpty() && records.all { it.first == chain.last() })
+            checkWire(status == 0 || records.isEmpty())
             // Only skip encoded names. Never dereference authority or additional data.
             fun DataInputStream.skipName() {
                 while (true) {
@@ -231,7 +250,7 @@ internal object HnsDnsLink {
                 val ttl = input.readInt()
                 if (type == 41) checkWire(ttl ushr 24 == 0)
                 val data = bytes(word())
-                if (texts.isEmpty() && index < authority && type == 6) {
+                if (records.isEmpty() && index < authority && type == 6) {
                     // RFC 2308. The absence of a competing link can expire before the link.
                     checkWire(!denial && klass == 1)
                     denial = true
@@ -244,8 +263,8 @@ internal object HnsDnsLink {
                 }
             }
             checkWire(input.available() == 0)
-            if (texts.isEmpty() && !denial) throw Failure(Problem.UNCONFIRMED)
-            return Reply(result, startMs + lifetime * 1000L, aliased = chain.size > 1)
+            if (records.isEmpty() && !denial) throw Failure(Problem.UNCONFIRMED)
+            return Records(records.map { it.second }, startMs + lifetime * 1000L, aliased = chain.size > 1)
         } catch (_: java.io.EOFException) {
             throw Failure(Problem.INVALID)
         }

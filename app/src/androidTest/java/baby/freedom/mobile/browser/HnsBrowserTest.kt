@@ -2,12 +2,16 @@ package baby.freedom.mobile.browser
 
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.assert
@@ -76,13 +80,16 @@ class HnsBrowserTest {
 
     private val settings by lazy { NodeSettings.get(InstrumentationRegistry.getInstrumentation().targetContext) }
     private var previousBeta: Boolean? = null
-    private var previousResolver: String? = null
+    private var previousResolvers: List<String>? = null
+
+    private fun savedResolvers() = runBlocking { settings.hnsResolvers.first() }
+    private fun save(urls: List<String>) = runBlocking { settings.editHnsResolvers { urls } }
 
     private fun setBeta(enabled: Boolean) = runBlocking {
         if (previousBeta == null) {
             previousBeta = settings.hnsEnabled.first()
-            previousResolver = settings.hnsResolverUrl.first()
-            assertTrue(settings.setHnsResolverUrl(""))
+            previousResolvers = savedResolvers()
+            save(emptyList())
         }
         settings.setHnsEnabled(enabled)
     }
@@ -90,7 +97,7 @@ class HnsBrowserTest {
     @After fun restoreBeta() {
         runBlocking {
             previousBeta?.let { settings.setHnsEnabled(it) }
-            previousResolver?.let { assertTrue(settings.setHnsResolverUrl(it)) }
+            previousResolvers?.let(::save)
         }
     }
 
@@ -144,7 +151,7 @@ class HnsBrowserTest {
         }
         show(calls = calls, enabled = false)
         val saved = "https://resolver.example/dns-query"
-        runBlocking { assertTrue(settings.setHnsResolverUrl(saved)) }
+        save(listOf(saved))
         val tab = ui.runOnIdle { session.tabs.active }
         val generation = ui.runOnIdle { tab.loadGeneration }
         enter()
@@ -155,6 +162,11 @@ class HnsBrowserTest {
             assertTrue(tab === session.tabs.active)
             assertEquals(generation, tab.loadGeneration)
         }
+        // The notice leads to the switch.
+        ui.onNodeWithText(label(R.string.hns_open_settings)).performClick()
+        ui.waitUntil(10_000L) { ui.onAllNodesWithText(label(R.string.hns_beta_title)).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(label(R.string.hns_beta_off)).assertDoesNotExist()
+        ui.onNodeWithText(saved).assertExists()
     }
 
     @Test fun disablingBetaRemovesTheResolverPrompt() {
@@ -188,35 +200,71 @@ class HnsBrowserTest {
         waitForSwitch(ToggleableState.Off)
     }
 
-    @Test fun resolverSettingsRequireExplicitSaveAndAllowRemovalWhileOff() {
+    @Test fun resolversAreAddedTestedOrderedAndRemovedWhileOff() {
         setBeta(false)
-        ui.setContent {
-            FreedomTheme { NameResolutionSection(setOf("hns"), EnsRpcConfig(), settings) }
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val calls = object : Call.Factory {
+            override fun newCall(request: okhttp3.Request): Call {
+                asked += request.url.toString()
+                // Nothing listens there.
+                return HnsResolver.client.newCall(request.newBuilder().url("https://127.0.0.1:1/").build())
+            }
         }
-        fun edit() {
-            ui.onNodeWithText(label(R.string.hns_resolver_setting)).performClick()
+        ui.setContent {
+            CompositionLocalProvider(LocalHnsCalls provides calls) {
+                FreedomTheme {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        NameResolutionSection(setOf("hns"), EnsRpcConfig(), settings)
+                    }
+                }
+            }
+        }
+        val first = "https://resolver.example/dns-query"
+        val second = "https://second.example/q"
+        fun dialog() {
+            ui.waitUntil(10_000L) { ui.onAllNodesWithText(label(R.string.hns_resolver_add)).fetchSemanticsNodes().size == 1 }
+            ui.onNodeWithText(label(R.string.hns_resolver_add)).performScrollTo().performClick()
             ui.waitUntil(10_000L) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size == 1 }
         }
-        fun close(action: Int, expected: String) {
-            ui.onNodeWithText(label(action)).performClick()
-            ui.waitUntil(10_000L) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty() }
-            assertEquals(expected, runBlocking { settings.hnsResolverUrl.first() })
-            assertFalse(runBlocking { settings.hnsEnabled.first() })
-        }
-        val saved = "https://resolver.example/dns-query"
-        edit()
         val field = ui.onNode(hasSetTextAction())
-        field.performTextReplacement("http://resolver.example/dns-query")
-        ui.onNodeWithText(label(R.string.common_save)).assertIsNotEnabled()
-        field.performTextReplacement(" $saved ")
-        close(R.string.common_save, saved)
-        edit()
-        field.assert(hasText(saved)).performTextReplacement("https://other.example/q")
-        close(R.string.common_cancel, saved)
-        edit()
-        field.assert(hasText(saved))
-        ui.onNodeWithText(label(R.string.hns_resolver_forget)).performScrollTo()
-        close(R.string.hns_resolver_forget, "")
+        val add = ui.onNodeWithText(label(R.string.common_add))
+        fun waitFor(expected: List<String>) {
+            ui.waitUntil(10_000L) { savedResolvers() == expected }
+            ui.waitUntil(10_000L) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty() }
+            for (url in expected) ui.onNodeWithText(url).assertExists()
+        }
+        dialog()
+        for (bad in listOf("http://resolver.example/dns-query", "https://resolver.example", "https://user@resolver.example/q")) {
+            field.performTextReplacement(bad)
+            add.assertIsNotEnabled()
+        }
+        field.performTextReplacement(" $first ")
+        // Testing sends one question without a name and saves nothing.
+        ui.onNodeWithText(label(R.string.names_test)).performScrollTo().performClick()
+        ui.waitUntil(15_000L) { ui.onAllNodesWithText(label(R.string.hns_outage)).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("$first?dns=AAABIAABAAAAAAAAAAAwAAE"), asked.toList())
+        assertEquals(emptyList<String>(), savedResolvers())
+        add.performClick()
+        waitFor(listOf(first))
+        dialog()
+        field.performTextReplacement(first)
+        add.assertIsNotEnabled()
+        ui.onNodeWithText(label(R.string.hns_resolver_duplicate)).assertExists()
+        field.performTextReplacement(second)
+        ui.onNodeWithText(label(R.string.common_cancel)).performClick()
+        waitFor(listOf(first))
+        dialog()
+        field.performTextReplacement(second)
+        add.performClick()
+        waitFor(listOf(first, second))
+        fun tap(id: Int, url: String) =
+            ui.onNodeWithContentDescription(ui.activity.getString(id, url)).performScrollTo().performClick()
+        tap(R.string.names_move_up, second)
+        waitFor(listOf(second, first))
+        tap(R.string.names_remove_item, second)
+        waitFor(listOf(first))
+        assertEquals(1, asked.size)
+        assertFalse(runBlocking { settings.hnsEnabled.first() })
     }
 
     @Test fun privateTabRefusesBeforeLookup() {
@@ -269,6 +317,9 @@ class HnsBrowserTest {
     @Test fun savedResolverCanBeOverriddenForOneVisit() =
         visit(disableAtConfirmation = false, overrideSaved = true)
 
+    @Test fun theNextSavedResolverStepsInWhenTheFirstIsDown() =
+        visit(disableAtConfirmation = false, firstIsDown = true)
+
     // Generated with dnspython: `_dnslink.docs.hnsdemo` is an alias of `_dnslink.site.hnsdemo`.
     @Test fun anAliasAndAPathReachAVisibleIpfsPage() = visit(
         disableAtConfirmation = false,
@@ -287,6 +338,7 @@ class HnsBrowserTest {
     private fun visit(
         disableAtConfirmation: Boolean,
         overrideSaved: Boolean = false,
+        firstIsDown: Boolean = false,
         name: String = "hnsdemo",
         path: String = "",
         fragment: String = "",
@@ -316,6 +368,7 @@ class HnsBrowserTest {
         MockWebServer().use { doh ->
             doh.useHttps(tls.sslSocketFactory(), false)
             doh.start(loopback, 0)
+            if (firstIsDown) doh.enqueue(MockResponse().setResponseCode(502))
             for (reply in replies) {
                 val body = Buffer().write(requireNotNull(reply.decodeBase64()))
                 doh.enqueue(MockResponse().setHeader("Content-Type", "application/dns-message").setBody(body))
@@ -347,23 +400,26 @@ class HnsBrowserTest {
                     Gateways.setIpfsBase(base)
                     show(IpfsInfo(status = IpfsStatus.Running, gatewayUrl = base), calls)
                     val endpoint = "https://127.0.0.1:" + doh.port + "/dns-query"
+                    val other = "https://127.0.0.1:" + doh.port + "/saved"
                     val saved = when {
-                        overrideSaved -> "https://127.0.0.1:" + doh.port + "/saved"
-                        disableAtConfirmation -> endpoint
-                        else -> ""
+                        firstIsDown -> listOf(other, endpoint)
+                        overrideSaved -> listOf(other)
+                        disableAtConfirmation -> listOf(endpoint)
+                        else -> emptyList()
                     }
-                    runBlocking { assertTrue(settings.setHnsResolverUrl(saved)) }
+                    save(saved)
                     enter(value = "hns://$name$path$fragment")
                     expect(R.string.hns_lookup)
                     val field = ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog()))
-                    if (saved.isNotEmpty()) field.assert(hasText(saved))
-                    if (saved != endpoint) field.performTextReplacement(endpoint)
+                    if (saved.isNotEmpty()) field.assert(hasText(saved.first()))
+                    if (endpoint !in saved) field.performTextReplacement(endpoint)
                     ui.waitForIdle()
                     assertEquals(0, doh.requestCount)
                     ui.onNodeWithText(label(R.string.hns_lookup)).performClick()
                     // A previous visit can show the same URI in Recent pages behind the dialog.
                     val confirmation = hasText(uri) and hasAnyAncestor(isDialog())
                     ui.waitUntil(15_000L) { ui.onAllNodes(confirmation).fetchSemanticsNodes().size == 1 }
+                    if (firstIsDown) assertTrue(doh.takeRequest().path.orEmpty().startsWith("/saved?dns="))
                     for (owner in listOf("_dnslink.$name", name)) {
                         val request = requireNotNull(doh.takeRequest(1, TimeUnit.SECONDS))
                         val parameter = HnsDnsLink.query(owner).toByteString().base64Url().trimEnd('=')
@@ -375,7 +431,7 @@ class HnsBrowserTest {
                     ui.waitUntil(10_000L) { SemanticsProperties.Disabled !in open.fetchSemanticsNode().config }
                     ui.runOnIdle { assertEquals(0, starts) }
                     assertEquals(0, gateway.requestCount)
-                    assertEquals(saved, runBlocking { settings.hnsResolverUrl.first() })
+                    assertEquals(saved, savedResolvers())
                     if (disableAtConfirmation) {
                         setBeta(false)
                         expect(R.string.hns_beta_off)
@@ -422,8 +478,8 @@ class HnsBrowserTest {
                         assertEquals(1, tab.find.result?.matches)
                         requireNotNull(session.tabs.find)(tab, FindAction.Clear)
                     }
-                    assertEquals(2, doh.requestCount)
-                    assertEquals(saved, runBlocking { settings.hnsResolverUrl.first() })
+                    assertEquals(if (firstIsDown) 3 else 2, doh.requestCount)
+                    assertEquals(saved, savedResolvers())
                     assertFalse(unexpected.get())
                 } finally {
                     Gateways.setIpfsBase(old)

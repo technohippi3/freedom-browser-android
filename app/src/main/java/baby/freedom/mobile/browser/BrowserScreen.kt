@@ -1837,6 +1837,11 @@ fun BrowserScreen(
                     address = address,
                     allowed = { hnsVisit != null && canLookUpHns() },
                     onDismiss = { hnsVisit = null },
+                    onSettings = {
+                        hnsVisit = null
+                        settingsInitialSection = SettingsSection.Ens
+                        showSettings = true
+                    },
                     onOpen = { uri ->
                         hnsVisit = null
                         if (canLookUpHns()) submit(state, uri)

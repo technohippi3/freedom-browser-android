@@ -74,6 +74,7 @@ import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 
 /*
  * Settings → Name resolution and → RPC providers (#102): the desktop
@@ -162,7 +163,7 @@ internal fun ensSectionRows(
     settingsRow("gateway", ROW_GATEWAY, onOff(openWithoutGateway), GATEWAY_HELP, "eth.limo", "eth.link", "bzz.link"),
     settingsRow(
         "hns", ROW_HNS, onOff(hnsEnabled), HNS_HELP,
-        Strings.get(R.string.hns_resolver_setting), Strings.get(R.string.hns_resolver), "DNSLink", "DoH",
+        Strings.get(R.string.hns_resolvers), Strings.get(R.string.hns_resolver), "DNSLink", "DoH",
     ),
 )
 
@@ -304,74 +305,166 @@ internal fun NameResolutionSection(
                 enabled = true,
                 onCheckedChange = { on -> scope.launch { settings.setHnsEnabled(on) } },
             )
-            HnsResolverSetting(settings)
+            HnsResolvers(settings)
         }
     }
 }
 
+/** The person's own Handshake resolvers, in the order to ask them. Freedom comes with none. */
 @Composable
-private fun HnsResolverSetting(settings: NodeSettings) {
-    var editing by remember { mutableStateOf(false) }
-    TextButton(onClick = { editing = true }, modifier = Modifier.padding(start = 40.dp)) {
-        Text(stringResource(R.string.hns_resolver_setting))
-    }
-    if (!editing) return
-    val saved = settings.hnsResolverUrl.collectAsState(initial = null).value ?: return
-    var draft by remember { mutableStateOf(saved) }
-    var saving by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    val valid = HnsResolver.endpoint(draft) != null
+private fun HnsResolvers(settings: NodeSettings) {
     val scope = rememberCoroutineScope()
-    fun update(url: String) {
-        if (saving) return
-        saving = true
+    val context = LocalContext.current
+    var adding by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    val saved = settings.hnsResolvers.collectAsState(initial = null).value ?: return
+    suspend fun edit(change: (List<String>) -> List<String>): Boolean = try {
+        settings.editHnsResolvers(change)
+        true
+    } catch (_: IOException) {
+        false
+    }
+    fun change(change: (List<String>) -> List<String>) {
         scope.launch {
-            failed = try {
-                !settings.setHnsResolverUrl(url)
-            } catch (_: IOException) {
-                true
-            }
-            saving = false
-            if (!failed) editing = false
+            if (edit(change)) return@launch
+            Toast.makeText(context, Strings.get(R.string.hns_resolvers_failed), Toast.LENGTH_SHORT).show()
         }
     }
+
+    Spacer(Modifier.height(6.dp))
+    SubHeader(stringResource(R.string.hns_resolvers))
+    HelpText(stringResource(R.string.hns_resolvers_help))
+    saved.forEachIndexed { i, url ->
+        OwnServerRow(
+            url = url,
+            first = i == 0,
+            last = i == saved.lastIndex,
+            canRemove = true,
+            onMove = { by -> change { HnsResolver.moved(it, url, by) } },
+            onRemove = { change { it - url } },
+        )
+    }
+    if (saved.size < HnsResolver.MAX_SAVED) {
+        PageRow(
+            title = stringResource(R.string.hns_resolver_add),
+            subtitle = stringResource(R.string.hns_resolver_add_subtitle),
+            style = PageRowStyle.Inset,
+            leadingIcon = Icons.Filled.Add,
+            onClick = {
+                saveError = null
+                adding = true
+            },
+        )
+    }
+    if (adding) {
+        AddHnsResolverDialog(
+            saved = saved,
+            saveError = saveError,
+            onAdd = { url ->
+                saveError = null
+                scope.launch {
+                    // The dialog closes only once the resolver is saved.
+                    if (edit { it + url }) adding = false else saveError = Strings.get(R.string.hns_resolvers_failed)
+                }
+            },
+            onDismiss = { adding = false },
+        )
+    }
+}
+
+@Composable
+private fun AddHnsResolverDialog(
+    saved: List<String>,
+    saveError: String?,
+    onAdd: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val calls = LocalHnsCalls.current
+    var draft by remember { mutableStateOf("") }
+    val duplicate = draft in saved
+    val server = HnsResolver.endpoint(draft)?.takeIf { !duplicate }
     AlertDialog(
-        onDismissRequest = { if (!saving) editing = false },
-        title = { Text(stringResource(R.string.hns_resolver_setting)) },
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.hns_resolver_add)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.hns_resolver_help))
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = {
-                        draft = it.trim().take(513)
-                        failed = false
-                    },
+                    onValueChange = { draft = it.trim().take(513) },
                     label = { Text(stringResource(R.string.hns_resolver)) },
-                    enabled = !saving,
+                    placeholder = { Text(stringResource(R.string.hns_resolver_placeholder)) },
+                    isError = draft.isNotEmpty() && server == null,
+                    supportingText = {
+                        Text(
+                            stringResource(
+                                when {
+                                    duplicate -> R.string.hns_resolver_duplicate
+                                    draft.isNotEmpty() && server == null -> R.string.hns_resolver_invalid
+                                    else -> R.string.hns_resolver_hint
+                                },
+                            ),
+                        )
+                    },
                     singleLine = true,
-                    isError = draft.isNotEmpty() && !valid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (draft.isNotEmpty() && !valid) SaveErrorText(stringResource(R.string.hns_resolver_invalid))
-                if (failed) SaveErrorText(stringResource(R.string.hns_resolver_failed))
-                if (saved.isNotEmpty()) {
-                    TextButton(onClick = { update("") }, enabled = !saving) {
-                        Text(stringResource(R.string.hns_resolver_forget))
-                    }
-                }
+                key(draft) { EndpointTestRow(server?.toString()) { checkHnsResolver(it, calls) } }
+                saveError?.let { SaveErrorText(it) }
             }
         },
         confirmButton = {
-            TextButton(onClick = { update(draft) }, enabled = !saving && valid && draft != saved) {
-                Text(stringResource(R.string.common_save))
-            }
+            TextButton(onClick = { onAdd(draft) }, enabled = server != null) { Text(stringResource(R.string.common_add)) }
         },
-        dismissButton = {
-            TextButton(onClick = { editing = false }, enabled = !saving) { Text(stringResource(R.string.common_cancel)) }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
+}
+
+private suspend fun checkHnsResolver(url: String, calls: Call.Factory): Verdict = try {
+    val works = HnsResolver.endpoint(url)?.let { HnsResolver.servesHandshake(it, calls) } == true
+    Verdict(works, Strings.get(if (works) R.string.hns_test_works else R.string.hns_test_other_root))
+} catch (failure: HnsDnsLink.Failure) {
+    Verdict(false, Strings.get(failure.problem.messageId()))
+} catch (_: IOException) {
+    Verdict(false, Strings.get(HnsDnsLink.Problem.UNAVAILABLE.messageId()))
+}
+
+/** One of your own servers, with its place in the order. */
+@Composable
+private fun OwnServerRow(
+    url: String,
+    first: Boolean,
+    last: Boolean,
+    canRemove: Boolean,
+    onMove: (Int) -> Unit,
+    onRemove: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LeadingIcon(Icons.Filled.Dns)
+        Text(
+            url,
+            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        if (!first || !last) {
+            IconButton(onClick = { onMove(-1) }, enabled = !first) {
+                Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.names_move_up, url))
+            }
+            IconButton(onClick = { onMove(+1) }, enabled = !last) {
+                Icon(Icons.Filled.ArrowDownward, contentDescription = stringResource(R.string.names_move_down, url))
+            }
+        }
+        IconButton(onClick = onRemove, enabled = canRemove) {
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.names_remove_item, url))
+        }
+    }
 }
 
 @Composable
@@ -406,37 +499,14 @@ internal fun RpcProvidersSection(
             HelpText(CUSTOM_HELP)
             val custom = config.customEndpoints
             custom.forEachIndexed { i, url ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .padding(start = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LeadingIcon(Icons.Filled.Dns)
-                    Text(
-                        url,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (custom.size > 1) {
-                        IconButton(
-                            onClick = { scope.launch { report(settings.moveEnsRpcEndpoint(url, -1)) } },
-                            enabled = i > 0,
-                        ) { Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.names_move_up, url)) }
-                        IconButton(
-                            onClick = { scope.launch { report(settings.moveEnsRpcEndpoint(url, +1)) } },
-                            enabled = i < custom.lastIndex,
-                        ) { Icon(Icons.Filled.ArrowDownward, contentDescription = stringResource(R.string.names_move_down, url)) }
-                    }
-                    IconButton(
-                        onClick = {
-                            scope.launch { report(settings.removeEnsRpcEndpoint(url)) }
-                        },
-                        enabled = config.canRemoveCustom(url),
-                    ) { Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.names_remove_item, url)) }
-                }
+                OwnServerRow(
+                    url = url,
+                    first = i == 0,
+                    last = i == custom.lastIndex,
+                    canRemove = config.canRemoveCustom(url),
+                    onMove = { by -> scope.launch { report(settings.moveEnsRpcEndpoint(url, by)) } },
+                    onRemove = { scope.launch { report(settings.removeEnsRpcEndpoint(url)) } },
+                )
             }
             if (custom.size < EnsRpcConfig.MAX_CUSTOM_ENDPOINTS) {
                 PageRow(
@@ -675,10 +745,18 @@ private fun endpointHint(rejection: RpcUrls.Rejection): String =
     if (rejection == RpcUrls.Rejection.EMPTY) Strings.get(R.string.names_endpoint_hint) else rpcUrlHint(rejection)
 
 /** The "Test" button's verdict, as the dialogs show it. */
-private fun checkLabel(outcome: RpcEndpointCheck.Outcome): String = when (outcome) {
-    is RpcEndpointCheck.Outcome.Ok -> Strings.get(R.string.names_check_works, outcome.latencyMs)
-    is RpcEndpointCheck.Outcome.WrongChain -> Strings.get(R.string.names_check_wrong_chain, outcome.chainId)
-    is RpcEndpointCheck.Outcome.Failed -> Strings.get(R.string.names_check_failed, outcome.message)
+private class Verdict(val works: Boolean, val label: String)
+
+private suspend fun checkRpc(url: String): Verdict {
+    val outcome = withContext(Dispatchers.IO) { RpcEndpointCheck.check(url) }
+    return Verdict(
+        works = outcome is RpcEndpointCheck.Outcome.Ok,
+        label = when (outcome) {
+            is RpcEndpointCheck.Outcome.Ok -> Strings.get(R.string.names_check_works, outcome.latencyMs)
+            is RpcEndpointCheck.Outcome.WrongChain -> Strings.get(R.string.names_check_wrong_chain, outcome.chainId)
+            is RpcEndpointCheck.Outcome.Failed -> Strings.get(R.string.names_check_failed, outcome.message)
+        },
+    )
 }
 
 /**
@@ -687,28 +765,28 @@ private fun checkLabel(outcome: RpcEndpointCheck.Outcome): String = when (outcom
  * the verdict (the caller keys this on the text).
  */
 @Composable
-private fun EndpointTestRow(url: String?) {
+private fun EndpointTestRow(url: String?, check: suspend (String) -> Verdict = ::checkRpc) {
     val scope = rememberCoroutineScope()
     var testing by remember { mutableStateOf(false) }
-    var outcome by remember { mutableStateOf<RpcEndpointCheck.Outcome?>(null) }
+    var verdict by remember { mutableStateOf<Verdict?>(null) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         TextButton(
             enabled = url != null && !testing,
             onClick = {
                 val target = url ?: return@TextButton
                 testing = true
-                outcome = null
+                verdict = null
                 scope.launch {
-                    outcome = withContext(Dispatchers.IO) { RpcEndpointCheck.check(target) }
+                    verdict = check(target)
                     testing = false
                 }
             },
         ) { Text(stringResource(if (testing) R.string.names_testing else R.string.names_test)) }
-        outcome?.let {
+        verdict?.let {
             Text(
-                checkLabel(it),
+                it.label,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (it is RpcEndpointCheck.Outcome.Ok) {
+                color = if (it.works) {
                     // A darker green on the light scheme, where the bright
                     // one doesn't read on the pale card (as UnverifiedWarning).
                     if (MaterialTheme.colorScheme.isLight) Color(0xFF15803D) else Color(0xFF22C55E)

@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -25,6 +26,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import baby.freedom.mobile.R
+import baby.freedom.mobile.browser.HnsDnsLink.Problem
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -52,13 +54,16 @@ class HnsDialogTest {
     private var tail = ""
     private val url = "https://resolver.example/dns-query"
 
-    private fun text(id: Int) = ui.onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(id))
+    private fun label(id: Int, vararg values: Any) =
+        InstrumentationRegistry.getInstrumentation().targetContext.getString(id, *values)
+
+    private fun text(id: Int) = ui.onNodeWithText(label(id))
 
     private fun show(answer: suspend () -> HnsDnsLink.Answer) {
         ui.setContent {
-            HnsPrompt(HnsDnsLink.Address("docs.example", tail), { allowed }, {}, { opened.add(it) }) { name, endpoint, _ ->
-                requests.add("$name $endpoint")
-                answer()
+            HnsPrompt(HnsDnsLink.Address("docs.example", tail), { allowed }, {}, { opened.add(it) }) { name, servers, _ ->
+                requests.add("$name " + servers.single())
+                HnsResolver.Attested(answer(), servers.single().host)
             }
         }
         text(R.string.hns_lookup).assertIsNotEnabled()
@@ -76,14 +81,9 @@ class HnsDialogTest {
     }
 
     @Test fun changingSavedResolverCannotRedirectAnOpenVisit() {
-        val saved = mutableStateOf(url)
-        ui.setContent {
-            HnsPrompt(HnsDnsLink.Address("example"), { true }, {}, { opened.add(it) }, saved.value) { _, endpoint, _ ->
-                requests.add(endpoint.toString())
-                HnsDnsLink.Answer(cid, Long.MAX_VALUE)
-            }
-        }
-        ui.runOnIdle { saved.value = "https://other.example/dns-query" }
+        val saved = mutableStateOf(listOf(url))
+        showSaved { saved.value }
+        ui.runOnIdle { saved.value = listOf("https://other.example/dns-query") }
         ui.onNode(hasSetTextAction()).assert(hasText(url))
         ui.runOnIdle { assertTrue(requests.isEmpty()) }
         text(R.string.hns_lookup).performClick()
@@ -91,6 +91,57 @@ class HnsDialogTest {
             assertEquals(listOf(url), requests)
             assertTrue(opened.isEmpty())
         }
+    }
+
+    private fun showSaved(onSettings: (() -> Unit)? = null, saved: () -> List<String>) {
+        ui.setContent {
+            HnsPrompt(HnsDnsLink.Address("example"), { true }, {}, { opened.add(it) }, saved(), onSettings) { _, servers, _ ->
+                requests.addAll(servers.map { it.toString() })
+                HnsResolver.Attested(HnsDnsLink.Answer(cid, Long.MAX_VALUE), servers.last().host)
+            }
+        }
+    }
+
+    private val two = listOf(url, "https://second.example/dns-query")
+
+    @Test fun theOthersAreNamedBeforehandAndTheOneThatAnsweredAfterwards() {
+        showSaved { two }
+        ui.onNode(hasSetTextAction()).assert(hasText(url))
+        ui.onNodeWithText(label(R.string.hns_fallback, "second.example")).assertExists()
+        ui.runOnIdle { assertTrue(requests.isEmpty()) }
+        text(R.string.hns_lookup).performClick()
+        ui.runOnIdle { assertEquals(two, requests) }
+        ui.onNodeWithText(label(R.string.hns_disclosure, "second.example")).assertExists()
+    }
+
+    @Test fun anAddressForThisVisitIsAskedAlone() {
+        val typed = "https://typed.example/dns-query"
+        showSaved { two }
+        ui.onNode(hasSetTextAction()).performTextReplacement(typed)
+        ui.onNodeWithText("second.example", substring = true).assertDoesNotExist()
+        text(R.string.hns_lookup).performClick()
+        ui.runOnIdle { assertEquals(listOf(typed), requests) }
+    }
+
+    @Test fun eachServerThatFailedIsNamed() {
+        ui.setContent {
+            HnsPrompt(HnsDnsLink.Address("example"), { true }, {}, { opened.add(it) }, two) { _, _, _ ->
+                throw HnsResolver.Unanswered(listOf("resolver.example" to Problem.UNAVAILABLE, "second.example" to Problem.REFUSED))
+            }
+        }
+        text(R.string.hns_lookup).performClick()
+        ui.onNodeWithText("resolver.example: " + label(R.string.hns_outage)).assertExists()
+        ui.onNodeWithText("second.example: " + label(R.string.hns_refused)).assertExists()
+        text(R.string.hns_open).assertDoesNotExist()
+    }
+
+    @Test fun withNothingSavedTheSettingsAreOneTapAway() {
+        var settings = 0
+        showSaved({ settings++ }) { emptyList() }
+        text(R.string.hns_no_resolver).assertExists()
+        text(R.string.hns_lookup).assertIsNotEnabled()
+        text(R.string.hns_open_settings).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(1 to 0, settings to requests.size) }
     }
 
     @Test fun requiresSeparateConfirmation() {
@@ -140,7 +191,7 @@ class HnsDialogTest {
     }
 
     @Test fun unavailableIsNotAnInvitationToSearch() {
-        show { throw HnsDnsLink.Failure(HnsDnsLink.Problem.UNAVAILABLE) }
+        show { throw HnsResolver.Unanswered(listOf("resolver.example" to Problem.UNAVAILABLE)) }
         text(R.string.hns_outage).assertExists()
         text(R.string.hns_open).assertDoesNotExist()
         ui.runOnIdle { assertTrue(opened.isEmpty()) }
@@ -159,7 +210,7 @@ class HnsDialogTest {
             CompositionLocalProvider(LocalLifecycleOwner provides owner) {
                 HnsPrompt(HnsDnsLink.Address("example"), { true }, { dismissed = true }, { opened.add(it) }) { _, _, _ ->
                     try {
-                        pending.await()
+                        HnsResolver.Attested(pending.await(), "resolver.example")
                     } finally {
                         cancelled = true
                     }
@@ -228,8 +279,8 @@ class HnsDialogTest {
                 server.enqueue(MockResponse().setHeader("Content-Type", "application/dns-message").setBody(body))
             }
             ui.setContent {
-                HnsPrompt(HnsDnsLink.Address("hnsdemo"), { true }, {}, { opened.add(it) }) { name, endpoint, clock ->
-                    HnsResolver.resolveWith(name, endpoint, clock, calls)
+                HnsPrompt(HnsDnsLink.Address("hnsdemo"), { true }, {}, { opened.add(it) }) { name, servers, clock ->
+                    HnsResolver.resolve(name, servers, clock, calls)
                 }
             }
             ui.onNode(hasSetTextAction()).performTextInput("https://$host:" + server.port + "/dns-query")

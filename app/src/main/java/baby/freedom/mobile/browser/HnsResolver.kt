@@ -38,24 +38,76 @@ internal object HnsResolver {
         }
     }
 
-    internal suspend fun resolveWith(
+    const val MAX_SAVED = 5
+
+    /** What of a saved list can be asked. */
+    fun usable(urls: List<String>): List<String> = urls.filter { endpoint(it) != null }.distinct().take(MAX_SAVED)
+
+    /** [urls] with one of them moved up (-1) or down (+1), where there is a place to move to. */
+    fun moved(urls: List<String>, url: String, by: Int): List<String> {
+        val from = urls.indexOf(url)
+        if (from < 0 || from + by !in urls.indices) return urls
+        return (urls - url).toMutableList().apply { add(from + by, url) }
+    }
+
+    /** An answer, and the server that gave it. */
+    data class Attested(val answer: Answer, val host: String)
+
+    /** No answer: why, for each server that was asked. */
+    class Unanswered(val reasons: List<Pair<String, Problem>>) : Exception()
+
+    /** Asks [servers] in order. Each gets both questions, so an answer never mixes the words of two. */
+    internal suspend fun resolve(
         name: String,
-        url: HttpUrl,
+        servers: List<HttpUrl>,
         clock: () -> Long,
         calls: Call.Factory,
-    ): Answer =
-        HnsDnsLink.resolve(name, clock) { owner ->
-            val parameter = HnsDnsLink.query(owner).toByteString().base64Url().trimEnd('=')
-            val request = Request.Builder()
-                .url(url.newBuilder().addQueryParameter("dns", parameter).build())
-                .header("Accept", "application/dns-message")
-                .header("Accept-Encoding", "identity")
-                .header("Cache-Control", "no-cache")
-                .build()
-            request(owner, calls.newCall(request), clock())
+    ): Attested {
+        val reasons = mutableListOf<Pair<String, Problem>>()
+        for (server in servers) {
+            val problem = try {
+                return Attested(HnsDnsLink.resolve(name, clock) { ask(it, server, clock, calls) }, server.host)
+            } catch (failure: Failure) {
+                failure.problem
+            } catch (_: IOException) {
+                Problem.UNAVAILABLE
+            }
+            reasons += server.host to problem
+            // "No link" is an answer too. Don't go on until some server says something else.
+            if (problem.conclusive) break
         }
+        throw Unanswered(reasons)
+    }
 
-    internal suspend fun request(owner: String, call: Call, startedMs: Long): Reply =
+    /** The digest of the key that signs the Handshake root, fixed by the protocol (DS 35215 13 2). */
+    private const val ROOT_KEY = "7c50ea94a63aeecb65b510d1eac1846c973a89d4ab292287d5a4d715136b57a3"
+
+    /** Whether a server answers from the Handshake root. Asks for the root's key, so it learns no name. */
+    internal suspend fun servesHandshake(server: HttpUrl, calls: Call.Factory): Boolean {
+        val call = calls.newCall(question("", HnsDnsLink.DNSKEY, server))
+        val keys = request(call) { wire, age -> HnsDnsLink.parse("", HnsDnsLink.DNSKEY, wire, 0, age) }.data
+        // A DS digest covers the owner, here the one zero byte of the root, and the key record.
+        return keys.any { (byteArrayOf(0) + it).toByteString().sha256().hex() == ROOT_KEY }
+    }
+
+    private suspend fun ask(owner: String, server: HttpUrl, clock: () -> Long, calls: Call.Factory): Reply {
+        val started = clock()
+        return request(calls.newCall(question(owner, HnsDnsLink.TXT, server))) { wire, age ->
+            HnsDnsLink.parse(owner, wire, started, age)
+        }
+    }
+
+    private fun question(owner: String, type: Int, server: HttpUrl): Request {
+        val parameter = HnsDnsLink.query(owner, type).toByteString().base64Url().trimEnd('=')
+        return Request.Builder()
+            .url(server.newBuilder().addQueryParameter("dns", parameter).build())
+            .header("Accept", "application/dns-message")
+            .header("Accept-Encoding", "identity")
+            .header("Cache-Control", "no-cache")
+            .build()
+    }
+
+    internal suspend fun <T> request(call: Call, parse: (wire: ByteArray, ageSeconds: Long) -> T): T =
         suspendCancellableCoroutine { pending ->
             pending.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -64,12 +116,12 @@ internal object HnsResolver {
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    pending.resumeWith(runCatching { response.use { read(owner, it, startedMs) } })
+                    pending.resumeWith(runCatching { response.use { read(it, parse) } })
                 }
             })
         }
 
-    private fun read(owner: String, response: Response, startMs: Long): Reply {
+    private fun <T> read(response: Response, parse: (ByteArray, Long) -> T): T {
         when (response.code) {
             200 -> Unit
             401, 403, 429 -> throw Failure(Problem.REFUSED)
@@ -84,6 +136,6 @@ internal object HnsResolver {
         }
         val source = response.body?.source() ?: throw Failure(Problem.INVALID)
         if (source.request(HnsDnsLink.MAX_BYTES.toLong() + 1)) throw Failure(Problem.INVALID)
-        return HnsDnsLink.parse(owner, source.readByteArray(), startMs, age)
+        return parse(source.readByteArray(), age)
     }
 }

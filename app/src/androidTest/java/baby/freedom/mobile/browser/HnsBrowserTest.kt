@@ -246,6 +246,8 @@ class HnsBrowserTest : HnsBrowser() {
 
     @Test fun disablingBetaDiscardsAPendingConfirmation() = visit(disableAtConfirmation = true)
 
+    @Test fun aConfirmedNameReachesItsPageWithoutAPrompt() = visit(disableAtConfirmation = false, again = true)
+
     @Test fun savedResolverCanBeOverriddenForOneVisit() =
         visit(disableAtConfirmation = false, overrideSaved = true)
 
@@ -282,6 +284,7 @@ class HnsBrowserTest : HnsBrowser() {
         disableAtConfirmation: Boolean,
         overrideSaved: Boolean = false,
         firstIsDown: Boolean = false,
+        again: Boolean = false,
         name: String = "hnsdemo",
         path: String = "",
         fragment: String = "",
@@ -313,7 +316,7 @@ class HnsBrowserTest : HnsBrowser() {
             doh.useHttps(tls.sslSocketFactory(), false)
             doh.start(loopback, 0)
             if (firstIsDown) doh.enqueue(MockResponse().setResponseCode(502))
-            for (reply in replies) {
+            for (reply in if (again) replies + replies else replies) {
                 val body = Buffer().write(requireNotNull(reply.decodeBase64()))
                 doh.enqueue(MockResponse().setHeader("Content-Type", "application/dns-message").setBody(body))
             }
@@ -342,13 +345,15 @@ class HnsBrowserTest : HnsBrowser() {
                 val base = "http://127.0.0.1:" + gateway.port
                 try {
                     Gateways.setIpfsBase(base)
+                    HnsConfirmed.init(ui.activity)
+                    HnsConfirmed.forget()
                     show(IpfsInfo(status = IpfsStatus.Running, gatewayUrl = base), calls)
                     val endpoint = "https://127.0.0.1:" + doh.port + "/dns-query"
                     val other = "https://127.0.0.1:" + doh.port + "/saved"
                     val saved = when {
                         firstIsDown -> listOf(other, endpoint)
                         overrideSaved -> listOf(other)
-                        disableAtConfirmation -> listOf(endpoint)
+                        disableAtConfirmation || again -> listOf(endpoint)
                         else -> emptyList()
                     }
                     save(saved)
@@ -423,10 +428,20 @@ class HnsBrowserTest : HnsBrowser() {
                         assertEquals(1, tab.find.result?.matches)
                         requireNotNull(session.tabs.find)(tab, FindAction.Clear)
                     }
-                    assertEquals(if (firstIsDown) 3 else 2, doh.requestCount)
+                    if (again) {
+                        ui.runOnUiThread { requireNotNull(session.tabs.requestOpenInNewTab)("hns://$name$path", false, false) }
+                        ui.waitUntil(20_000L) {
+                            ui.runOnUiThread { session.tabs.active.let { it.url.trimEnd('/') == shown && it.title == "Freedom offline HNS visit" } }
+                        }
+                        ui.onNode(isDialog()).assertDoesNotExist()
+                        ui.runOnIdle { assertEquals(2, session.tabs.tabs.size) }
+                    }
+                    assertEquals(if (again) 4 else if (firstIsDown) 3 else 2, doh.requestCount)
                     assertEquals(saved, savedResolvers())
                     assertFalse(unexpected.get())
                 } finally {
+                    HnsConfirmed.forget()
+                    HnsConfirmed.resetForTest()
                     Gateways.setIpfsBase(old)
                 }
             }

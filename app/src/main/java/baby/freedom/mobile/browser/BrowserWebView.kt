@@ -418,9 +418,9 @@ internal fun nameResolutionRefusalHtml(
  * under "Details" (both already escaped), in the app's own colours
  * ([errorPageThemeCss], #419). [secondaryLink] (href and label, both
  * escaped) is a second, outlined action — a failed typed address's
- * "Search for … instead". With [refreshSeconds], the entry is asked for
- * again after that long by a meta refresh (a GET of the same address,
- * still no script). [nameResolutionRefusal]'s and [TorRouting]'s
+ * "Search for … instead". With [refreshSeconds], the entry (or
+ * [retryHref]) is asked for again after that long by a meta refresh (a
+ * GET of the same address, still no script). [nameResolutionRefusal]'s and [TorRouting]'s
  * refusals, and a failed web load's page ([netErrorPageHtml]).
  */
 internal fun inPlaceErrorPageHtml(
@@ -434,7 +434,7 @@ internal fun inPlaceErrorPageHtml(
     val tryAgain = Strings.get(R.string.common_try_again)
     val details = Strings.get(R.string.errorpage_page_details)
     val secondary = secondaryLink?.let { (href, label) -> "<a class=\"btn\" href=\"$href\">$label</a>" }.orEmpty()
-    return """<!doctype html><html lang="en"><head><meta charset="utf-8">${refreshSeconds?.let { "\n<meta http-equiv=\"refresh\" content=\"$it\">" }.orEmpty()}
+    return """<!doctype html><html lang="en"><head><meta charset="utf-8">${refreshSeconds?.let { "\n<meta http-equiv=\"refresh\" content=\"$it${if (retryHref.isEmpty()) "" else ";url=$retryHref"}\">" }.orEmpty()}
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>$title</title><style>${errorPageThemeCss()}$ERROR_PAGE_CSS</style></head><body><div class="c"><h1>$title</h1><p>$descriptionHtml</p>
@@ -1683,6 +1683,7 @@ fun BrowserWebViewHost(
                 // Remembered zoom levels are keyed by the sites visited (#88).
                 pageZoom.clearAll()
                 HnsSites.forget()
+                HnsConfirmed.forget()
                 // …and so are the sites asked for as desktop sites (#180).
                 desktopSites.clearAll()
                 // …and so are the client certificates picked this run (#316).

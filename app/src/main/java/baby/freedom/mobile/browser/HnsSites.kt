@@ -36,7 +36,8 @@ import okio.ByteString.Companion.toByteString
  * ([accepts]). Nothing else in the certificate counts (DANE-EE, RFC 7671
  * section 5.1).
  *
- * A host is open from the user's confirmation until the last tab that
+ * A host is open from the user's confirmation, or from a later visit
+ * that needs none ([HnsConfirmed]), until the last tab that
  * showed it closes, its key changes, Tor is switched on or the Beta off.
  * Afterwards it is refused, never left to system DNS: by [refusalFor],
  * and by the proxy whatever that doesn't see, such as a WebSocket of a
@@ -342,14 +343,18 @@ internal object HnsSites {
     fun refusalPage(url: String, private: Boolean): String? {
         val host = hostOf(permissionOriginKey(url)?.takeIf(::isSite) ?: return null)
         val address = escHtml(displayUrlFor(url) ?: "hns://$host")
+        // A tab that Android closed, or that was restored: the name is looked up again right away.
+        val again = !private && !TorRouting.isEnabled && host !in otherKey && !isOpen(host) &&
+            displayUrlFor(url) != null && HnsConfirmed.has(host)
         val (title, text) = when {
             private || TorRouting.isEnabled ->
                 Strings.get(R.string.hns_site_closed_title) to Strings.get(R.string.hns_unavailable)
             host in otherKey -> Strings.get(R.string.hns_site_key_title) to Strings.get(R.string.hns_site_key, escHtml(host))
             isOpen(host) -> Strings.get(R.string.hns_site_closed_title) to Strings.get(R.string.hns_site_https)
+            again -> Strings.get(R.string.hns_site_closed_title) to Strings.get(R.string.hns_site_again, escHtml(host))
             else -> Strings.get(R.string.hns_site_closed_title) to Strings.get(R.string.hns_site_closed, escHtml(host))
         }
-        return inPlaceErrorPageHtml(title, text, detailsHtml = address, retryHref = address)
+        return inPlaceErrorPageHtml(title, text, detailsHtml = address, retryHref = address, refreshSeconds = if (again) 0 else null)
     }
 
     /** A native fetch (a download, Save image) has neither the proxy nor the key, and would ask system DNS. */

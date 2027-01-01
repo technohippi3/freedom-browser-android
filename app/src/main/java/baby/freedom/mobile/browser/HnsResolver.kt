@@ -59,7 +59,13 @@ internal object HnsResolver {
     }
 
     /** An answer, and the host of the server that gave it. */
-    data class Attested(val answer: Destination, val host: String?)
+    data class Attested(val answer: Destination, val host: String?) {
+        /** What opens for [address], whose name was looked up. */
+        fun uriFor(address: HnsDnsLink.Address): String = when (answer) {
+            is HnsDnsLink.Answer -> answer.uri + address.tail
+            is HnsSites.Site -> "hns://" + address.host + address.tail
+        }
+    }
 
     /** No answer: why, for each server that was asked. */
     class Unanswered(val reasons: List<Pair<String?, Problem>>) : Exception()

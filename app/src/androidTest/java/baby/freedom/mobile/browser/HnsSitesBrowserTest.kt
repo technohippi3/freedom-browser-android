@@ -4,10 +4,14 @@ import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.core.view.allViews
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -18,6 +22,7 @@ import java.net.InetAddress
 import java.net.Proxy
 import java.net.Socket
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -26,6 +31,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import okio.Buffer
@@ -59,6 +65,12 @@ class HnsSitesBrowserTest : HnsBrowser() {
     /** The digests the resolver announces. */
     @Volatile private var keys = emptyList<ByteString>()
     private var asksForCertificate = false
+
+    /** What the resolver says instead of an answer. */
+    @Volatile private var trouble: MockResponse? = null
+
+    /** What it waits for before it says anything. */
+    @Volatile private var hold: CountDownLatch? = null
     @Volatile private var ahead = 0L
 
     private fun digest(cert: HeldCertificate) = cert.certificate.publicKey.encoded.toByteString().sha256()
@@ -67,8 +79,12 @@ class HnsSitesBrowserTest : HnsBrowser() {
         val cert = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
         doh.useHttps(HandshakeCertificates.Builder().heldCertificate(cert).build().sslSocketFactory(), false)
         doh.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest) =
-                answer(requireNotNull(request.requestUrl?.queryParameter("dns")?.decodeBase64()).toByteArray())
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                hold?.await()
+                trouble?.let { return it }
+                val reply = answer(requireNotNull(request.requestUrl?.queryParameter("dns")?.decodeBase64()).toByteArray())
+                return MockResponse().setHeader("Content-Type", "application/dns-message").setBody(Buffer().write(reply))
+            }
         }
         doh.start(loopback, 0)
         val trust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
@@ -79,6 +95,7 @@ class HnsSitesBrowserTest : HnsBrowser() {
         ui.runOnUiThread {
             TorRouting.init(ui.activity)
             HnsSites.init(ui.activity)
+            HnsConfirmed.init(ui.activity)
         }
         HnsSites.calls = calls
         HnsSites.clock = { SystemClock.elapsedRealtime() + ahead }
@@ -91,13 +108,16 @@ class HnsSitesBrowserTest : HnsBrowser() {
         ui.runOnUiThread {
             HnsSites.forget()
             HnsSites.resetForTest()
+            HnsConfirmed.forget()
+            HnsConfirmed.resetForTest()
+            HnsNode.resetForTest()
         }
         Log.i("HnsTest", "questions=$questions proxied=$proxied requests=$requests")
         for (server in listOf(doh, site)) runCatching { server.shutdown() }
     }
 
     /** TLSA and A for `sample48`, an authenticated "no such record" for anything else. */
-    private fun answer(query: ByteArray): MockResponse {
+    private fun answer(query: ByteArray): ByteArray {
         val labels = mutableListOf<String>()
         var at = 12
         while (query[at] > 0) {
@@ -128,7 +148,7 @@ class HnsSitesBrowserTest : HnsBrowser() {
         wire[2] = 0x81.toByte()
         wire[3] = 0xa0.toByte()
         wire[if (records.isEmpty()) 9 else 7] = maxOf(records.size, 1).toByte()
-        return MockResponse().setHeader("Content-Type", "application/dns-message").setBody(Buffer().write(wire))
+        return wire
     }
 
     private fun serve(cert: HeldCertificate) {
@@ -175,11 +195,13 @@ class HnsSitesBrowserTest : HnsBrowser() {
         confirm()
     }
 
-    /** From the prompt to the website, with the key that the resolver gives now. */
-    private fun confirm() {
+    /** From the prompt to the website, with the key that the resolver gives now. One for a [known] name has looked it up. */
+    private fun confirm(known: Boolean = false) {
         val open = label(R.string.hns_site_open)
-        ui.waitUntil(10_000L) { ui.onAllNodesWithText(label(R.string.hns_lookup)).fetchSemanticsNodes().size == 1 }
-        ui.onNodeWithText(label(R.string.hns_lookup)).performClick()
+        if (!known) {
+            ui.waitUntil(10_000L) { ui.onAllNodesWithText(label(R.string.hns_lookup)).fetchSemanticsNodes().size == 1 }
+            ui.onNodeWithText(label(R.string.hns_lookup)).performClick()
+        }
         ui.waitUntil(15_000L) { ui.onAllNodesWithText(open).fetchSemanticsNodes().size == 1 }
         ui.onNodeWithText(ui.activity.getString(R.string.hns_site_address, "8.8.8.8")).assertExists()
         for (key in keys) ui.onNodeWithText(ui.activity.getString(R.string.hns_site_fingerprint, key.hex())).assertExists()
@@ -289,7 +311,7 @@ class HnsSitesBrowserTest : HnsBrowser() {
         // The page leads to a new look, which shows the new key.
         keys = listOf(digest(second))
         run("document.querySelector('a.btn.p').click()")
-        confirm()
+        confirm(known = true)
         assertEquals("nothing", page("?changed").getString("kept"))
         // Nothing of the old page is left in memory, and the WebView stores nothing that came with such a certificate.
         for (part in listOf("/?changed", "/img.svg", "/app.js")) assertTrue("$part $requests", "GET $part" in requests)
@@ -309,7 +331,10 @@ class HnsSitesBrowserTest : HnsBrowser() {
         page()
         requests.clear()
         proxied.clear()
-        ui.runOnUiThread { HnsSites.closeAll() }
+        ui.runOnUiThread {
+            HnsSites.closeAll()
+            HnsConfirmed.forget()
+        }
         // The page is still there, and a WebSocket is not something the app gets to see beforehand.
         run("socket('wss://sample48/ws').then(r => document.title = 'late ' + r)")
         expectTitle("late none")
@@ -318,6 +343,177 @@ class HnsSitesBrowserTest : HnsBrowser() {
         assertEquals(emptyList<String>(), requests.toList())
         assertEquals(listOf("sample48"), proxied.toList())
         ui.runOnIdle { assertEquals("hns://sample48/?closed", session.tabs.active.url) }
+    }
+
+    /** As the user does it: an address of their own, in a tab of its own, after everything was closed. */
+    private fun openAgain(address: String) = ui.runOnUiThread {
+        HnsSites.closeAll()
+        requireNotNull(session.tabs.requestOpenInNewTab)(address, false, false)
+    }
+
+    private fun expectNoPrompt() {
+        for (id in listOf(R.string.hns_lookup, R.string.hns_site_open)) ui.onNodeWithText(label(id)).assertDoesNotExist()
+    }
+
+    @Test fun aConfirmedNameOpensWithoutAPrompt() {
+        val first = HeldCertificate.Builder().build()
+        keys = listOf(digest(first))
+        start("hns://sample48/", first)
+        page()
+        val asked = questions.toList()
+        // A tab that is still there after the app was closed looks the name up again by itself.
+        ui.runOnUiThread { HnsSites.closeAll() }
+        questions.clear()
+        load("/?restored")
+        page("?restored")
+        expectNoPrompt()
+        assertEquals(asked, questions.toList())
+        openAgain("hns://sample48/?typed")
+        page("?typed")
+        expectNoPrompt()
+        ui.runOnIdle { assertEquals("hns://sample48/?typed", session.tabs.active.addressBarText) }
+        // A page can link to it, as to any website.
+        ui.runOnUiThread { HnsSites.closeAll() }
+        run("location.href = 'hns://sample48/?linked'")
+        page("?linked")
+        expectNoPrompt()
+        // Another name is a new one, also under the same ending.
+        openAgain("hns://www.sample48/")
+        ui.waitUntil(10_000L) { ui.onAllNodesWithText(label(R.string.hns_lookup)).fetchSemanticsNodes().size == 1 }
+        ui.onNodeWithText(label(R.string.common_cancel)).performClick()
+
+        // A resolver that gives another key has the user look at it.
+        runCatching { site.shutdown() }
+        val second = HeldCertificate.Builder().build()
+        serve(second)
+        keys = listOf(digest(second))
+        openAgain("hns://sample48/?changed")
+        confirm(known = true)
+        page("?changed")
+
+        // What this device has checked comes from the name's owner. Nothing of the old site is left either way.
+        runCatching { site.shutdown() }
+        val third = HeldCertificate.Builder().build()
+        serve(third)
+        keys = listOf(digest(third))
+        HnsNode.ask = { answer(it) }
+        HnsNode.available = true
+        openAgain("hns://sample48/?node")
+        assertEquals("nothing", page("?node").getString("kept"))
+        expectNoPrompt()
+        assertTrue(HnsSites.checkedHere("hns://sample48/"))
+
+        // That answer is the last word. A resolver that still gives the key before it has the user look again.
+        runCatching { site.shutdown() }
+        serve(second)
+        keys = listOf(digest(second))
+        HnsNode.available = false
+        openAgain("hns://sample48/?older")
+        confirm(known = true)
+        assertEquals("nothing", page("?older").getString("kept"))
+    }
+
+    @Test fun withTheBetaOffNoNameIsConfirmed() {
+        val cert = HeldCertificate.Builder().build()
+        keys = listOf(digest(cert))
+        start("hns://sample48/", cert)
+        page()
+        setBeta(false)
+        ui.waitUntil(10_000L) { HnsConfirmed.enabled == false }
+        ui.runOnUiThread { HnsSites.closeAll() }
+        questions.clear()
+        // The page stays as it is, and only the user's own address says why. So too when the app has just
+        // started, and a restored tab asks before the setting is read.
+        for (known in listOf(false, null)) {
+            HnsConfirmed.enabled = known
+            load("/?off$known")
+            expectTitle(label(R.string.hns_site_closed_title))
+            Thread.sleep(1_000)
+            ui.waitUntil(10_000L) { ui.runOnUiThread { !session.tabs.active.resolving } }
+            for (id in listOf(R.string.hns_beta_off, R.string.hns_lookup)) ui.onNodeWithText(label(id)).assertDoesNotExist()
+            ui.runOnIdle { assertEquals("hns://sample48/?off$known", session.tabs.active.url) }
+        }
+        openAgain("hns://sample48/")
+        ui.waitUntil(10_000L) { ui.onAllNodesWithText(label(R.string.hns_beta_off)).fetchSemanticsNodes().size == 1 }
+        assertEquals(emptyList<String>(), questions.toList())
+    }
+
+    @Test fun aTabThatIsClosedOpensNothing() {
+        val cert = HeldCertificate.Builder().build()
+        keys = listOf(digest(cert))
+        start("hns://sample48/", cert)
+        page()
+        questions.clear()
+        hold = CountDownLatch(1)
+        openAgain("hns://sample48/?gone")
+        ui.runOnIdle {
+            assertTrue(session.tabs.active.resolving)
+            session.tabs.closeTab(session.tabs.tabs.indexOf(session.tabs.active))
+        }
+        hold?.countDown()
+        // The question that was under way, and none of the four after it.
+        Thread.sleep(1_500)
+        ui.waitForIdle()
+        assertTrue("$questions", questions.size <= 1)
+        assertFalse(HnsSites.isOpen("sample48"))
+        expectNoPrompt()
+    }
+
+    @Test fun aLookupEndsWhenTheUserGoesOn() {
+        val cert = HeldCertificate.Builder().build()
+        keys = listOf(digest(cert))
+        start("hns://sample48/", cert)
+        page()
+        // To a new name, whose prompt stays as it is.
+        hold = CountDownLatch(1)
+        openAgain("hns://sample48/?slow")
+        ui.runOnIdle { assertTrue(session.tabs.active.resolving) }
+        ui.onNode(hasSetTextAction()).performTextReplacement("hns://other48")
+        ui.onNode(hasSetTextAction()).performImeAction()
+        ui.waitUntil(10_000L) { ui.onAllNodesWithText(label(R.string.hns_lookup)).fetchSemanticsNodes().size == 1 }
+        hold?.countDown()
+        Thread.sleep(1_500)
+        ui.onNodeWithText(label(R.string.hns_lookup)).assertExists()
+        ui.runOnIdle { assertFalse(session.tabs.active.resolving) }
+        assertFalse(HnsSites.isOpen("sample48"))
+        ui.onNodeWithText(label(R.string.common_cancel)).performClick()
+        // Or only begins to write the next address: the website opens, and what was written stays.
+        hold = CountDownLatch(1)
+        openAgain("hns://sample48/?writing")
+        ui.onNode(hasSetTextAction()).performTextReplacement("the next one")
+        hold?.countDown()
+        page("?writing")
+        ui.onNode(hasSetTextAction()).assertTextContains("the next one")
+        // To the settings, to switch the Beta off. Nothing opens, and the user's own address says why.
+        hold = CountDownLatch(1)
+        openAgain("hns://sample48/?switched")
+        setBeta(false)
+        ui.waitUntil(10_000L) { HnsConfirmed.enabled == false }
+        hold?.countDown()
+        ui.waitUntil(10_000L) { ui.onAllNodesWithText(label(R.string.hns_beta_off)).fetchSemanticsNodes().size == 1 }
+        assertFalse(HnsSites.isOpen("sample48"))
+    }
+
+    @Test fun aLookupThatFailsOrIsStoppedOpensNothing() {
+        val cert = HeldCertificate.Builder().build()
+        keys = listOf(digest(cert))
+        start("hns://sample48/", cert)
+        page()
+        requests.clear()
+        trouble = MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+        openAgain("hns://sample48/?stopped")
+        val tab = ui.runOnIdle { session.tabs.active.also { assertTrue(it.resolving) } }
+        ui.runOnUiThread { tab.cancelPendingProbe() }
+        ui.waitUntil(10_000L) { ui.runOnUiThread { !tab.resolving } }
+        expectNoPrompt()
+        // The prompt comes back with the reason, and from there it goes on as the first time.
+        trouble = MockResponse().setResponseCode(502)
+        openAgain("hns://sample48/?failed")
+        ui.waitUntil(10_000L) { ui.onAllNodesWithText(label(R.string.hns_outage)).fetchSemanticsNodes().size == 1 }
+        assertEquals(emptyList<String>(), requests.toList())
+        trouble = null
+        confirm()
+        page("?failed")
     }
 
     @Test fun aKeyThatTheResolverWithdrawsEndsTheVisit() {

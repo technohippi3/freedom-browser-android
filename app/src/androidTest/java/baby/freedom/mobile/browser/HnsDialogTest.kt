@@ -210,9 +210,9 @@ class HnsDialogTest {
         val keys = setOf(ByteArray(32) { 1 }.toByteString(), ByteArray(32) { 2 }.toByteString())
         val addresses = listOf("8.8.8.8", "1.1.1.1").map(InetAddress::getByName)
         val site = HnsSites.Site("docs.example", url.toHttpUrl(), keys, addresses, Long.MAX_VALUE)
-        val handed = mutableListOf<Pair<String, HnsSites.Site?>>()
+        val handed = mutableListOf<Pair<String, HnsDnsLink.Destination>>()
         ui.setContent {
-            HnsPrompt(HnsDnsLink.Address("docs.example", "/a?b"), { true }, {}, { uri, at -> handed += uri to at }, listOf(url)) { _, servers, _ ->
+            HnsPrompt(HnsDnsLink.Address("docs.example", "/a?b"), { true }, {}, { uri, found -> handed += uri to found.answer }, listOf(url)) { _, servers, _ ->
                 HnsResolver.Attested(site, servers.single()?.host)
             }
         }
@@ -223,7 +223,7 @@ class HnsDialogTest {
         text(R.string.hns_open).assertDoesNotExist()
         ui.runOnIdle { assertTrue(handed.isEmpty()) }
         confirm(R.string.hns_site_open)
-        ui.runOnIdle { assertEquals(listOf("hns://docs.example/a?b" to site), handed) }
+        ui.runOnIdle { assertEquals(listOf<Pair<String, HnsDnsLink.Destination>>("hns://docs.example/a?b" to site), handed) }
     }
 
     @Test fun thePathIsShownAndOpenedButNeverLookedUp() {

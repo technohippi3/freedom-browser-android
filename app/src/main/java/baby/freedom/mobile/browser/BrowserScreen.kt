@@ -1,5 +1,6 @@
 package baby.freedom.mobile.browser
 
+import android.os.SystemClock
 import android.webkit.WebSettings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -92,6 +93,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.withResumed
 import baby.freedom.mobile.R
 import baby.freedom.mobile.agent.AgentNodes
 import baby.freedom.mobile.agent.NodeSnapshot
@@ -1437,12 +1439,38 @@ fun BrowserScreen(
     )
     fun hnsAllowed(tab: BrowserState) =
         HnsDnsLink.allowed(tab.private, tor = hnsElsewhere.first, externalIpfs = hnsElsewhere.second)
-    fun canLookUpHns(visit: HnsVisit) = hnsAllowed(visit.tab) &&
-        !TorRouting.isRouted && Gateways.externalIpfsBase.isEmpty() &&
+    fun hnsPossible(tab: BrowserState) =
+        hnsAllowed(tab) && !TorRouting.isRouted && Gateways.externalIpfsBase.isEmpty()
+    fun canLookUpHns(visit: HnsVisit) = hnsPossible(visit.tab) &&
         visit.tab === tabs.active && visit.tab.loadGeneration == visit.generation &&
         foreground.currentState.isAtLeast(Lifecycle.State.RESUMED)
     fun hnsNotice(message: Int) {
         scope.launch { snackbarHostState.showSnackbar(Strings.get(message)) }
+    }
+    val hnsCalls = LocalHnsCalls.current
+    val covered by rememberUpdatedState(overlayShown)
+    val hnsSettings = remember(context) { NodeSettings.get(context) }
+    LaunchedEffect(hnsSettings) { hnsSettings.hnsEnabled.collect { HnsConfirmed.enabled = it } }
+    // Loads what was [found] for [address], once its website, if it is one, is open. The name counts as
+    // confirmed from then on.
+    suspend fun openHns(tab: BrowserState, address: HnsDnsLink.Address, found: HnsResolver.Attested, wanted: () -> Boolean): Boolean {
+        if (!wanted()) return false
+        val site = found.answer as? HnsSites.Site
+        if (site != null) {
+            val renew: (Long) -> Unit = { id ->
+                tabs.tabs.find { it.id == id }?.let { shown ->
+                    tabs.dropMemoryCache?.invoke(shown)
+                    if (shown !== tab) tabs.reloadDocument?.invoke(shown, "https://${site.host}")
+                }
+            }
+            if (!HnsSites.open(context, site, tab.id, renew, wanted)) {
+                // Otherwise it was the user who went on meanwhile.
+                if (wanted()) hnsNotice(R.string.hns_site_failed)
+                return false
+            }
+        }
+        HnsConfirmed.add(address.host, found)
+        return true
     }
 
     fun submit(
@@ -1456,12 +1484,20 @@ fun BrowserScreen(
         // goes out with the caches bypassed. Handed to that load's own
         // `loadUrl`, like [namedByUser] — never an error page's.
         bypassCache: Boolean = false,
+        // Not when a lookup this address needed is done: the editor was closed
+        // when it began, and can be open again with the next address.
+        endsEditing: Boolean = submitEndsAddressEditing(source),
     ) {
         // A Handshake website that is open loads like any other. Anything else needs a lookup,
         // and only the user can ask for one: with an address, or on the page that says it is closed.
+        // A name that was confirmed before ([HnsConfirmed]) is like any other address: whoever may
+        // load one in this tab may load it, and it is looked up further down without a prompt.
+        var knownHns: HnsDnsLink.Address? = null
         if (HnsDnsLink.claims(raw)) {
             val address = HnsDnsLink.address(raw)
-            if (target.private || address == null || !HnsSites.isOpen(address.host)) {
+            if (address != null && HnsConfirmed.has(address.host) && hnsPossible(target)) {
+                if (!HnsSites.isOpen(address.host)) knownHns = address
+            } else if (target.private || address == null || !HnsSites.isOpen(address.host)) {
                 val asked = source == SubmitSource.User || source == SubmitSource.Renderer && target.showsErrorPage
                 if (!asked || target !== tabs.active) return
                 keyboard?.hide()
@@ -1471,7 +1507,12 @@ fun BrowserScreen(
                 when {
                     visit == null -> hnsNotice(R.string.hns_bad_address)
                     !canLookUpHns(visit) -> hnsNotice(R.string.hns_unavailable)
-                    else -> hnsVisit = visit
+                    else -> {
+                        // The newest address counts: whatever the tab was still looking up ends, as with Stop.
+                        target.cancelPendingProbe()
+                        target.addressBarText = addressBarTextAfterStop(target.url, target.addressBarText)
+                        hnsVisit = visit
+                    }
                 }
                 return
             }
@@ -1503,7 +1544,7 @@ fun BrowserScreen(
 
         // The editor is the user's, and only their own submit closes it
         // (#35, see [submitEndsAddressEditing]).
-        if (submitEndsAddressEditing(source)) {
+        if (endsEditing) {
             keyboard?.hide()
             // Drop focus synchronously so the IME's input connection is
             // torn down before we overwrite the text below. Otherwise
@@ -1570,6 +1611,57 @@ fun BrowserScreen(
         val trimmed = raw.trim()
         // Let the user type the friendly form and re-submit to reload.
         val canonical = target.effectiveFetchUrl(trimmed)
+
+        // A Handshake name that was confirmed before: looked up, and opened if the answer needs no new
+        // confirmation ([HnsConfirmed]). Otherwise the prompt says what was found, or why nothing was.
+        knownHns?.let { address ->
+            target.addressBarText = pendingAddressBarText(target.addressBarText, trimmed, source)
+            target.resolving = true
+            target.ipfsLoad = false
+            val lookup = scope.launch {
+                var found: HnsResolver.Attested? = null
+                var problems = emptyList<Pair<String?, HnsDnsLink.Problem>>()
+                var prompt = true
+                var opened = false
+                try {
+                    if (!hnsSettings.hnsEnabled.first()) {
+                        // A restored tab can ask before the settings are read. Its page stays as it is.
+                        prompt = source == SubmitSource.User
+                        throw HnsResolver.Unanswered(emptyList())
+                    }
+                    val servers = if (hnsSettings.hnsOnDevice.first() && HnsNode.available) listOf(null)
+                        else hnsSettings.hnsResolvers.first().mapNotNull(HnsResolver::endpoint)
+                    found = HnsResolver.resolve(address.host, servers, SystemClock::elapsedRealtime, hnsCalls)
+                    val wanted = { isActive && target in tabs.tabs && hnsPossible(target) && HnsConfirmed.enabled != false }
+                    if (HnsConfirmed.covers(address.host, found) && wanted()) {
+                        prompt = false
+                        opened = openHns(target, address, found, wanted)
+                    }
+                } catch (none: HnsResolver.Unanswered) {
+                    problems = none.reasons
+                } finally {
+                    target.resolving = false
+                    target.finishPendingProbe(coroutineContext.job)
+                }
+                // As in the ENS branch: a superseded lookup writes nothing. Closing the tab ends it too.
+                ensureActive()
+                if (opened && found != null) {
+                    submit(target, found.uriFor(address), source, bypassCache = bypassCache, endsEditing = false)
+                    return@launch
+                }
+                target.addressBarText = addressBarTextAfterStop(target.url, target.addressBarText)
+                if (!prompt) return@launch
+                // Once the app is in front. Not over another prompt or a panel, and not after the page went on.
+                // With the Beta off meanwhile, only the user's own address says so.
+                val visit = HnsVisit(target, target.loadGeneration, address, found, problems)
+                foreground.withResumed {
+                    val on = HnsConfirmed.enabled != false || source == SubmitSource.User
+                    if (on && canLookUpHns(visit) && hnsVisit == null && !covered) hnsVisit = visit
+                }
+            }
+            target.beginPendingProbe(lookup, source)
+            return
+        }
 
         // Generic ENS (`name.eth`, or the `ens://` compat alias which is
         // normalized away) follows whatever the contenthash points at;
@@ -1866,22 +1958,14 @@ fun BrowserScreen(
                         settingsInitialSection = SettingsSection.Ens
                         showSettings = true
                     },
-                    onOpen = { uri, site ->
+                    onOpen = { uri, found ->
                         hnsVisit = null
-                        if (canLookUpHns(visit)) {
-                            if (site == null) submit(visit.tab, uri)
-                            else scope.launch {
-                                val renew: (Long) -> Unit = { id ->
-                                    tabs.tabs.find { it.id == id }?.let { tab ->
-                                        tabs.dropMemoryCache?.invoke(tab)
-                                        if (tab !== visit.tab) tabs.reloadDocument?.invoke(tab, "https://${site.host}")
-                                    }
-                                }
-                                if (HnsSites.open(context, site, visit.tab.id, renew) { canLookUpHns(visit) }) submit(visit.tab, uri)
-                                else hnsNotice(R.string.hns_site_failed)
-                            }
+                        scope.launch {
+                            if (openHns(visit.tab, visit.address, found) { canLookUpHns(visit) }) submit(visit.tab, uri)
                         }
                     },
+                    found = visit.found,
+                    problems = visit.problems,
                 )
             }
         }

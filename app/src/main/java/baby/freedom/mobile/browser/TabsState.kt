@@ -670,6 +670,8 @@ class TabsState(
             // A dialog its page is blocked on is answered, not left for a
             // WebView about to be destroyed (#246).
             tab.jsDialog?.withdraw()
+            // Nobody waits any more for the name it was looking up.
+            tab.cancelPendingProbe()
         }
         val activeCloses = oldActive in indices
         val activePrivate = tabs[oldActive].private

@@ -34,8 +34,17 @@ import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.HttpUrl
 
-/** A Handshake address the user entered on [tab], while it showed the page of load [generation]. */
-internal data class HnsVisit(val tab: BrowserState, val generation: Int, val address: HnsDnsLink.Address)
+/**
+ * A Handshake address the user entered on [tab], while it showed the page of load [generation]. With [found] or
+ * [problems], it has been looked up already, as a name that was confirmed before ([HnsConfirmed]).
+ */
+internal data class HnsVisit(
+    val tab: BrowserState,
+    val generation: Int,
+    val address: HnsDnsLink.Address,
+    val found: HnsResolver.Attested? = null,
+    val problems: List<Pair<String?, Problem>> = emptyList(),
+)
 
 // A test can supply a loopback HTTPS transport for this composition only.
 internal val LocalHnsCalls = staticCompositionLocalOf<Call.Factory> { HnsResolver.client }
@@ -47,7 +56,9 @@ internal fun HnsDialog(
     allowed: () -> Boolean,
     onDismiss: () -> Unit,
     onSettings: () -> Unit,
-    onOpen: (uri: String, site: HnsSites.Site?) -> Unit,
+    onOpen: (uri: String, found: HnsResolver.Attested) -> Unit,
+    found: HnsResolver.Attested? = null,
+    problems: List<Pair<String?, Problem>> = emptyList(),
 ) {
     val context = LocalContext.current
     val settings = remember(context) { NodeSettings.get(context) }
@@ -75,7 +86,7 @@ internal fun HnsDialog(
 
     val calls = LocalHnsCalls.current
     val node = onDevice && HnsNode.available
-    HnsPrompt(address, { enabled == true && allowed() }, onDismiss, onOpen, saved, onSettings, node) { name, servers, clock ->
+    HnsPrompt(address, { enabled == true && allowed() }, onDismiss, onOpen, saved, onSettings, node, found, problems) { name, servers, clock ->
         HnsResolver.resolve(name, servers, clock, calls)
     }
 }
@@ -90,10 +101,12 @@ internal fun HnsPrompt(
     address: HnsDnsLink.Address,
     allowed: () -> Boolean,
     onDismiss: () -> Unit,
-    onOpen: (uri: String, site: HnsSites.Site?) -> Unit,
+    onOpen: (uri: String, found: HnsResolver.Attested) -> Unit,
     resolvers: List<String> = emptyList(),
     onSettings: (() -> Unit)? = null,
     node: Boolean = false,
+    found: HnsResolver.Attested? = null,
+    failed: List<Pair<String?, Problem>> = emptyList(),
     resolve: suspend (String, List<HttpUrl?>, () -> Long) -> HnsResolver.Attested,
 ) {
     val scope = rememberCoroutineScope()
@@ -106,8 +119,8 @@ internal fun HnsPrompt(
     val saved = remember { resolvers }
     var input by remember { mutableStateOf(saved.firstOrNull().orEmpty()) }
     var busy by remember { mutableStateOf(false) }
-    var attested by remember { mutableStateOf<HnsResolver.Attested?>(null) }
-    var problems by remember { mutableStateOf(emptyList<Pair<String?, Problem>>()) }
+    var attested by remember { mutableStateOf(found) }
+    var problems by remember { mutableStateOf(failed) }
     // The others are a fallback for the first saved one. An address typed for this visit is asked alone.
     val servers = HnsResolver.endpoint(input)?.let { first ->
         if (input == saved.firstOrNull()) saved.mapNotNull(HnsResolver::endpoint) else listOf(first)
@@ -196,10 +209,7 @@ internal fun HnsPrompt(
                         if (SystemClock.elapsedRealtime() >= current.answer.expiresMs) {
                             attested = null
                             problems = listOf(current.host to Problem.EXPIRED)
-                        } else when (val answer = current.answer) {
-                            is HnsDnsLink.Answer -> onOpen(answer.uri + address.tail, null)
-                            is HnsSites.Site -> onOpen("hns://" + address.host + address.tail, answer)
-                        }
+                        } else onOpen(current.uriFor(address), current)
                     } else {
                         busy = true
                         problems = emptyList()

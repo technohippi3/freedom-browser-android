@@ -56,12 +56,13 @@
     <string name="hns_site_closed_title">This Handshake website is not open</string>
     <!-- %1$s: the name -->
     <string name="hns_site_closed">Freedom opens %1$s only after you have looked it up and confirmed its address and key.</string>
+    <string name="hns_site_again">Freedom looks %1$s up again before it opens it.</string>
     <string name="hns_site_https">Freedom opens Handshake websites over HTTPS only, on its usual port.</string>
     <string name="hns_site_key_title">This website has another key</string>
     <string name="hns_site_key">%1$s no longer has the key you confirmed, so Freedom closed it. The site may have changed its key, or someone may be intercepting the connection. Look it up again to compare.</string>
     <string name="hns_page_title">Handshake website</string>
     <string name="hns_page_body">Encrypted with the key that your resolver gave for this name. Freedom has not independently verified the name.</string>
     <string name="hns_beta_title">Handshake (Beta)</string>
-    <string name="hns_beta_help">Allow hns:// lookups in regular tabs with Tor off and the built-in IPFS node. Confirm each destination before opening it.</string>
+    <string name="hns_beta_help">Allow hns:// lookups in regular tabs with Tor off and the built-in IPFS node. Freedom asks you before it opens a name for the first time.</string>
     <string name="hns_beta_off">Handshake (Beta) is off. Turn it on in Settings → Name resolution.</string>
 </resources>

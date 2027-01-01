@@ -52,6 +52,7 @@ import baby.freedom.mobile.browser.X402Payments
 import baby.freedom.mobile.browser.Gateways
 import baby.freedom.mobile.browser.GatewayOriginSweep
 import baby.freedom.mobile.browser.HnsNode
+import baby.freedom.mobile.browser.HnsConfirmed
 import baby.freedom.mobile.browser.HnsSites
 import baby.freedom.mobile.browser.Adblock
 import baby.freedom.mobile.browser.AppUpdates
@@ -672,6 +673,7 @@ class MainActivity : ComponentActivity(), PageKeyEvents {
         // The Handshake node runs, and websites on Handshake names stay open, only with the Beta on and Tor off.
         HnsNode.init(this)
         HnsSites.init(this)
+        HnsConfirmed.init(this)
         lifecycleScope.launch {
             combine(settings.hnsEnabled, settings.torEnabled) { on, tor -> on && !tor }
                 .distinctUntilChanged()

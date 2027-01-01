@@ -113,7 +113,7 @@ private val INTERNAL_SCHEMES = setOf(
     "devtools", "view-source",
     // Freedom's own (desktop parity): the dweb schemes this app routes
     // through its gateways, and the ones desktop handles in-browser.
-    "freedom", "bzz", "ipfs", "ipns", "web3", "ens", "rad", "radapi", "ethereum",
+    "freedom", "bzz", "ipfs", "ipns", "web3", "ens", "hns", "rad", "radapi", "ethereum",
 )
 
 /**

@@ -221,7 +221,7 @@ fun permissionOriginKey(raw: String?): String? {
  * gateway's own origin ([sitePermissionOriginKey]).
  */
 fun documentPermissionOrigin(url: String?): String? =
-    documentOrigin(url)?.takeUnless(::isLoopbackGatewayOrigin)
+    documentOrigin(url)?.takeUnless(::holdsNoGrants)
 
 /**
  * The origin of a top-level document at [url] as its storage is keyed:
@@ -251,7 +251,7 @@ fun documentOrigin(url: String?): String? {
  * holds its permissions on its own per-root virtual origin instead.
  */
 fun sitePermissionOriginKey(raw: String?): String? =
-    permissionOriginKey(raw)?.takeUnless(::isLoopbackGatewayOrigin)
+    permissionOriginKey(raw)?.takeUnless(::holdsNoGrants)
 
 /**
  * Who a site-permission decision is about (#363): the [origin] that asks
@@ -283,7 +283,7 @@ data class PermissionScope(val origin: String, val top: String = origin) {
  */
 fun permissionScopeFor(requesting: String?, page: String?): PermissionScope? {
     val origin = sitePermissionOriginKey(requesting) ?: return null
-    val top = page?.takeUnless(::isLoopbackGatewayOrigin) ?: return null
+    val top = page?.takeUnless(::holdsNoGrants) ?: return null
     return PermissionScope(origin, top)
 }
 

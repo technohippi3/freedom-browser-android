@@ -1,8 +1,7 @@
 package baby.freedom.mobile.browser
 
 import baby.freedom.mobile.browser.HnsDnsLink.Problem
-import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
+import java.net.InetAddress
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -22,32 +21,14 @@ class HnsResolverTest {
     private val cid = "bafkreiafamzsp5bapvbpmqgich7rdidmw4k7qj2p7247e54re6egincuuy"
     private val client = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false).build()
 
-    /** One TXT record with [text], or an authenticated "no such record". */
-    private fun reply(owner: String, text: String?, flags: Int = 0x81a0): MockResponse {
-        val out = ByteArrayOutputStream()
-        with(DataOutputStream(out)) {
-            write(HnsDnsLink.query(owner))
-            writeShort(0xc00c)
-            val data = text?.let { byteArrayOf(it.length.toByte()) + it.toByteArray() }
-                ?: (ByteArray(21) + 60.toByte())
-            writeShort(if (text != null) 16 else 6)
-            writeShort(1)
-            writeInt(60)
-            writeShort(data.size)
-            write(data)
-        }
-        val wire = out.toByteArray()
-        wire[2] = (flags shr 8).toByte()
-        wire[3] = flags.toByte()
-        wire[if (text != null) 7 else 9] = 1
-        return message(wire)
-    }
+    private fun reply(owner: String, text: String?, flags: Int = 0x81a0, ttl: Int = 60) =
+        hnsReply(owner, HnsDnsLink.TXT, listOfNotNull(text?.let { byteArrayOf(it.length.toByte()) + it.toByteArray() }), flags, ttl)
 
     private fun message(wire: ByteArray) =
         MockResponse().setHeader("Content-Type", "application/dns-message").setBody(Buffer().write(wire))
 
     private fun link(content: String = "/ipfs/$cid") = reply("_dnslink.sample", "dnslink=$content")
-    private fun nothing(owner: String = "sample") = reply(owner, null)
+    private fun nothing(owner: String = "sample", ttl: Int = 60) = reply(owner, null, ttl = ttl)
 
     private fun MockWebServer.asks(host: String): HttpUrl = url("/dns-query").newBuilder().host(host).build()
 
@@ -95,14 +76,15 @@ class HnsResolverTest {
         )
         for (first in noAnswer) visit(first, listOf(ok(), nothing())) { result, a, b ->
             assertEquals("127.0.0.1", result.getOrThrow().host)
-            assertEquals(cid, result.getOrThrow().answer.content)
+            assertEquals(HnsDnsLink.Answer(cid, 60_000), result.getOrThrow().answer)
             assertEquals(first.size to 2, a to b)
         }
     }
 
     @Test fun anAuthenticatedNoIsAnAnswer() {
         val answers = mapOf(
-            Problem.MISSING to listOf(nothing("_dnslink.sample"), nothing()),
+            Problem.MISSING to listOf(nothing("_dnslink.sample"), nothing(), tlsa()),
+            Problem.WEBSITE to listOf(nothing("_dnslink.sample"), nothing(), tlsa(key), at(), at6()),
             Problem.UNSUPPORTED to listOf(link("/ipns/$cid"), nothing()),
             Problem.CONFLICT to listOf(link(), reply("sample", "dnslink=/ipfs/bafkreifhanafjxreb27yihhuexfntbbst2xdkva3yc6ai37pmfqaypreb4")),
         )
@@ -110,6 +92,99 @@ class HnsResolverTest {
             assertEquals(listOf("localhost" to problem), reasons(result))
             assertEquals(0, second)
         }
+    }
+
+    private val key = ByteArray(32) { it.toByte() }
+    private fun tlsa(vararg keys: ByteArray, ttl: Int = 60) =
+        hnsReply("_443._tcp.sample", HnsDnsLink.TLSA, keys.map { byteArrayOf(3, 1, 1) + it }, ttl = ttl)
+    private fun at(vararg addresses: String, ttl: Int = 60) =
+        hnsReply("sample", HnsDnsLink.A, addresses.map { InetAddress.getByName(it).address }, ttl = ttl)
+    private fun at6(vararg addresses: String, ttl: Int = 60) =
+        hnsReply("sample", HnsDnsLink.AAAA, addresses.map { InetAddress.getByName(it).address }, ttl = ttl)
+    private val noLink get() = listOf(nothing("_dnslink.sample"), nothing())
+
+    private fun website(vararg replies: MockResponse, check: (Result<HnsResolver.Attested>, Int) -> Unit) =
+        visit(noLink + replies, listOf(link(), nothing())) { result, first, second ->
+            assertEquals(0, second)
+            check(result, first)
+        }
+
+    @Test fun aNameWithoutALinkCanHaveAWebsite() {
+        val second = ByteArray(32) { 7 }
+        website(tlsa(key, second), at("10.0.0.1", "8.8.4.4", "8.8.8.8"), at6("fd00::1", "2001:4860:4860::8888")) { result, asked ->
+            val site = result.getOrThrow().answer as HnsSites.Site
+            assertEquals("sample", site.host)
+            assertEquals("localhost", site.resolver.host)
+            assertEquals(setOf(key.toByteString(), second.toByteString()), site.keys)
+            // Only public addresses, in the order they came.
+            assertEquals(listOf("8.8.4.4", "8.8.8.8", "2001:4860:4860:0:0:0:0:8888"), site.addresses.map { it.hostAddress })
+            assertEquals(5, asked)
+        }
+        for (v4 in listOf(at(), at("192.168.1.1"))) website(tlsa(key), v4, at6("2001:4860:4860::8888")) { result, _ ->
+            assertEquals(1, (result.getOrThrow().answer as HnsSites.Site).addresses.size)
+        }
+        website(tlsa(key), at("8.8.8.8"), at6()) { result, _ ->
+            assertEquals(1, (result.getOrThrow().answer as HnsSites.Site).addresses.size)
+        }
+    }
+
+    @Test fun aWebsitesKeysHoldNoLongerThanTheirOwnRecord() {
+        for (ttl in listOf(0, 90)) website(tlsa(key, ttl = ttl), at("8.8.8.8", ttl = 70), at6()) { result, _ ->
+            assertEquals(ttl * 1000L, (result.getOrThrow().answer as HnsSites.Site).keysMs)
+        }
+    }
+
+    @Test fun anAnswerHoldsUntilItsFirstRecordRunsOutButForAMinuteAtLeast() {
+        for ((ttl, until) in listOf(90 to 90_000L, 0 to 60_000L)) {
+            val answers = listOf(
+                listOf(reply("_dnslink.sample", "dnslink=/ipfs/$cid", ttl = 120), nothing(ttl = ttl)),
+                noLink + listOf(tlsa(key, ttl = ttl), at("8.8.8.8", ttl = 120), at6(ttl = 120)),
+                noLink + listOf(tlsa(key, ttl = 120), at("8.8.8.8", ttl = ttl), at6(ttl = 120)),
+                noLink + listOf(tlsa(key, ttl = 120), at("8.8.8.8", ttl = 120), at6(ttl = ttl)),
+            )
+            for (replies in answers) visit(replies, emptyList()) { result, _, _ ->
+                assertEquals(until, result.getOrThrow().answer.expiresMs)
+            }
+        }
+    }
+
+    @Test fun anAddressOfTheWrongLengthIsAnInvalidAnswer() {
+        val wrong = listOf(
+            listOf(at("2001:4860:4860::8888"), at6()),
+            listOf(at("8.8.8.8"), at6("8.8.8.8")),
+        )
+        for (replies in wrong) visit(noLink + tlsa(key) + replies, listOf(MockResponse().setResponseCode(502))) { result, _, _ ->
+            assertEquals(listOf("localhost" to Problem.INVALID, "127.0.0.1" to Problem.UNAVAILABLE), reasons(result))
+        }
+    }
+
+    @Test fun aWebsiteNeedsASupportedKeyAndAPublicAddress() {
+        fun pin(vararg data: Byte) = hnsReply("_443._tcp.sample", HnsDnsLink.TLSA, listOf(data))
+        val unusable = listOf(
+            // An authority's key, the whole certificate, SHA-512, a cut digest, and one that is too long.
+            listOf(pin(2, 1, 1, *key)),
+            listOf(pin(3, 0, 1, *key)),
+            listOf(pin(3, 1, 2, *key, *key)),
+            listOf(pin(3, 1, 1, *key.copyOf(31))),
+            listOf(pin(3, 1, 1, *key, 0)),
+            listOf(tlsa(key), at("127.0.0.1", "192.168.1.1", "100.64.0.1", "169.254.1.1", "224.0.0.1"), at6()),
+            listOf(tlsa(key), at(), at6("::1", "fd00::1", "fe80::1", "64:ff9b::a00:1")),
+        )
+        for (replies in unusable) website(*replies.toTypedArray()) { result, _ ->
+            assertEquals(listOf("localhost" to Problem.WEBSITE), reasons(result))
+        }
+    }
+
+    // A URL reads these as IP addresses: https://0x7f.1/ is 127.0.0.1.
+    @Test fun aNameThatEndsInANumberHasNoWebsite() = MockWebServer().use { server ->
+        server.start()
+        for (name in listOf("1", "a.1", "0x7f000001", "0x7f.0x1", "a.0x")) {
+            val failure = assertThrows(HnsDnsLink.Failure::class.java) {
+                runBlocking { HnsResolver.site(name, server.url("/dns-query"), { 0 }, client) }
+            }
+            assertEquals(Problem.MISSING, failure.problem)
+        }
+        assertEquals(0, server.requestCount)
     }
 
     @Test fun everyServerThatFailedIsNamed() =

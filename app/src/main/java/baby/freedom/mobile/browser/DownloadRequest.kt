@@ -125,6 +125,8 @@ internal fun classifyDownloadUrl(
             displayUrl = VirtualOrigin.displayUrlFor(url) ?: url,
         )
     }
+    // A native fetch has neither the route nor the key for a Handshake website.
+    if (HnsSites.has(url)) return DownloadTarget.Unsupported("hns", HnsSites.displayUrlFor(url) ?: url)
     if (scheme == "http" || scheme == "https") {
         return if (isLocalGateway(url)) {
             DownloadTarget.LocalGateway(url, gatewayDisplay(url))

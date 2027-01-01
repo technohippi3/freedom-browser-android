@@ -5,7 +5,7 @@
     <string name="hns_interrupted">The page changed. Enter the Handshake address again.</string>
     <string name="hns_bad_address">Enter hns:// and a Handshake name. Ordinary domain endings such as .com and reserved names are not looked up.</string>
     <string name="hns_unavailable">Handshake requires a regular tab, Tor off and the built-in IPFS node.</string>
-    <string name="hns_explain">Look for an IPFS site on Handshake. The resolver sees the name and may see your IP address. System DNS and any configured proxy can see the resolver host. Changes here apply only to this visit.</string>
+    <string name="hns_explain">Look for a site on Handshake. The resolver sees the name and may see your IP address. System DNS and any configured proxy can see the resolver host. Changes here apply only to this visit.</string>
     <string name="hns_resolvers">Handshake resolvers</string>
     <string name="hns_resolvers_help">DNS-over-HTTPS servers that supply the destination for each name. Freedom asks them in this order. It goes on to the next one only if a server is down, declines or gives no authenticated answer. They are stored as plain text, so leave out keys and tokens.</string>
     <string name="hns_resolvers_failed">Could not save the change. Try again.</string>
@@ -32,10 +32,25 @@
     <string name="hns_refused">The resolver declined the request.</string>
     <string name="hns_invalid_reply">The resolver sent an invalid answer.</string>
     <string name="hns_unconfirmed">The resolver did not provide an authenticated answer with a usable lifetime.</string>
-    <string name="hns_missing">No DNSLink record was returned. This resolver may not support Handshake.</string>
+    <string name="hns_missing">The name has neither an IPFS link nor a website with a key (TLSA). Or this resolver does not support Handshake.</string>
     <string name="hns_unsupported">The name has no DNSLink record with a supported IPFS content ID.</string>
     <string name="hns_conflict">The name has conflicting DNSLink records.</string>
+    <string name="hns_site_unsupported">The name has a website, but no supported key (TLSA 3 1 1) or no public address.</string>
     <string name="hns_expired">The answer expired. Look up the name again.</string>
+    <!-- %1$s: the resolver's host -->
+    <string name="hns_site_disclosure">Resolver-attested: %1$s supplied this address and key. Freedom has not independently verified the name. The site sees your IP address. Wallets, passkeys, site permissions and downloads stay off there.</string>
+    <string name="hns_site_address">Address: %1$s</string>
+    <string name="hns_site_fingerprint">Key (SHA-256): %1$s</string>
+    <string name="hns_site_open">Open website</string>
+    <string name="hns_site_failed">Could not open the website. Try again.</string>
+    <string name="hns_site_closed_title">This Handshake website is not open</string>
+    <!-- %1$s: the name -->
+    <string name="hns_site_closed">Freedom opens %1$s only after you have looked it up and confirmed its address and key.</string>
+    <string name="hns_site_https">Freedom opens Handshake websites over HTTPS only, on its usual port.</string>
+    <string name="hns_site_key_title">This website has another key</string>
+    <string name="hns_site_key">%1$s no longer has the key you confirmed, so Freedom closed it. The site may have changed its key, or someone may be intercepting the connection. Look it up again to compare.</string>
+    <string name="hns_page_title">Handshake website</string>
+    <string name="hns_page_body">Encrypted with the key that your resolver gave for this name. Freedom has not independently verified the name.</string>
     <string name="hns_beta_title">Handshake (Beta)</string>
     <string name="hns_beta_help">Allow hns:// lookups in regular tabs with Tor off and the built-in IPFS node. Use a saved resolver or enter one for this visit. Confirm each destination before opening it.</string>
     <string name="hns_beta_off">Handshake (Beta) is off. Turn it on in Settings → Name resolution.</string>

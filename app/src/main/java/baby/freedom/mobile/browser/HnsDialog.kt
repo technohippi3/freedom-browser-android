@@ -34,6 +34,9 @@ import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.HttpUrl
 
+/** A Handshake address the user entered on [tab], while it showed the page of load [generation]. */
+internal data class HnsVisit(val tab: BrowserState, val generation: Int, val address: HnsDnsLink.Address)
+
 // A test can supply a loopback HTTPS transport for this composition only.
 internal val LocalHnsCalls = staticCompositionLocalOf<Call.Factory> { HnsResolver.client }
 
@@ -44,7 +47,7 @@ internal fun HnsDialog(
     allowed: () -> Boolean,
     onDismiss: () -> Unit,
     onSettings: () -> Unit,
-    onOpen: (String) -> Unit,
+    onOpen: (uri: String, site: HnsSites.Site?) -> Unit,
 ) {
     val context = LocalContext.current
     val settings = remember(context) { NodeSettings.get(context) }
@@ -85,7 +88,7 @@ internal fun HnsPrompt(
     address: HnsDnsLink.Address,
     allowed: () -> Boolean,
     onDismiss: () -> Unit,
-    onOpen: (String) -> Unit,
+    onOpen: (uri: String, site: HnsSites.Site?) -> Unit,
     resolvers: List<String> = emptyList(),
     onSettings: (() -> Unit)? = null,
     resolve: suspend (String, List<HttpUrl>, () -> Long) -> HnsResolver.Attested,
@@ -146,8 +149,18 @@ internal fun HnsPrompt(
                         SettingsButton(onSettings)
                     }
                 } else {
-                    Text(stringResource(R.string.hns_disclosure, current.host))
-                    Text(stringResource(R.string.hns_content, current.answer.content + address.tail))
+                    when (val answer = current.answer) {
+                        is HnsDnsLink.Answer -> {
+                            Text(stringResource(R.string.hns_disclosure, current.host))
+                            Text(stringResource(R.string.hns_content, answer.content + address.tail))
+                        }
+                        is HnsSites.Site -> {
+                            Text(stringResource(R.string.hns_site_disclosure, current.host))
+                            Text(stringResource(R.string.hns_title, address.host + address.tail))
+                            Text(stringResource(R.string.hns_site_address, answer.addresses.joinToString { it.hostAddress.orEmpty() }))
+                            for (key in answer.keys) Text(stringResource(R.string.hns_site_fingerprint, key.hex()))
+                        }
+                    }
                     tap?.let { ObscuredTapNotice(it) }
                 }
             }
@@ -168,8 +181,9 @@ internal fun HnsPrompt(
                         if (SystemClock.elapsedRealtime() >= current.answer.expiresMs) {
                             attested = null
                             problems = listOf(current.host to Problem.EXPIRED)
-                        } else {
-                            onOpen("ipfs://" + current.answer.content + address.tail)
+                        } else when (val answer = current.answer) {
+                            is HnsDnsLink.Answer -> onOpen("ipfs://" + answer.content + address.tail, null)
+                            is HnsSites.Site -> onOpen("hns://" + address.host + address.tail, answer)
                         }
                     } else {
                         busy = true
@@ -188,6 +202,7 @@ internal fun HnsPrompt(
             ) {
                 Text(stringResource(when {
                     busy -> R.string.hns_looking_up
+                    current?.answer is HnsSites.Site -> R.string.hns_site_open
                     current != null -> R.string.hns_open
                     else -> R.string.hns_lookup
                 }))
@@ -208,5 +223,6 @@ internal fun Problem.messageId() = when (this) {
     Problem.MISSING -> R.string.hns_missing
     Problem.UNSUPPORTED -> R.string.hns_unsupported
     Problem.CONFLICT -> R.string.hns_conflict
+    Problem.WEBSITE -> R.string.hns_site_unsupported
     Problem.EXPIRED -> R.string.hns_expired
 }

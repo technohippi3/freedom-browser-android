@@ -62,11 +62,11 @@ class HnsDnsLinkTest {
     }
 
     @Test fun theNameMustFitTheQuestion() {
-        val longest = (List(3) { "a".repeat(60) } + "b".repeat(61)).joinToString(".")
-        assertEquals(244, longest.length)
+        val longest = List(4) { "a".repeat(60) }.joinToString(".")
+        assertEquals(243, longest.length)
         assertEquals(longest, HnsDnsLink.address("hns://$longest")?.host)
-        // Header, then `_dnslink.` and the name in 255 bytes, type and class.
-        assertEquals(12 + 255 + 4, HnsDnsLink.query("_dnslink.$longest").size)
+        // Header, then `_443._tcp.` and the name in 255 bytes, type and class.
+        assertEquals(12 + 255 + 4, HnsDnsLink.query("_443._tcp.$longest", HnsDnsLink.TLSA).size)
         assertNull(HnsDnsLink.address("hns://b$longest"))
     }
 
@@ -245,7 +245,8 @@ class HnsDnsLinkTest {
         assertEquals(announcement, answer.links.single())
         assertEquals(90000L, answer.expiresMs)
         failAs(Problem.UNCONFIRMED) { HnsDnsLink.parse(owner, reply(flags = 0x81a3, present = false), 0, 0) }
-        failAs(Problem.EXPIRED) { HnsDnsLink.parse(owner, reply(), 0, 90) }
+        assertEquals(0L, HnsDnsLink.parse(owner, reply(), 0, 90).expiresMs)
+        failAs(Problem.EXPIRED) { HnsDnsLink.parse(owner, reply(), 0, 91) }
     }
 
     @Test fun bareDenialBoundsThePendingLink() {
@@ -263,7 +264,7 @@ class HnsDnsLinkTest {
         }
         assertEquals(51_000L, visit(50_999).expiresMs)
         failAs(Problem.EXPIRED) { visit(51_000) }
-        failAs(Problem.EXPIRED) { parse(wire, 60) }
+        failAs(Problem.EXPIRED) { parse(wire, 61) }
         val ttlLastByte = HnsDnsLink.query("hnsdemo").size + 9
         for (offset in listOf(ttlLastByte, wire.lastIndex)) {
             assertEquals(8_000L, parse(wire.copyOf().apply { this[offset] = 7 }).expiresMs)
@@ -390,7 +391,6 @@ class HnsDnsLinkTest {
             listOf(away, alias("b.example", "b.example")),
         )) failAs(Problem.INVALID) { read(bad, listOf(soa("example"))) }
         failAs(Problem.INVALID) { read(listOf(away, text("b.example")), status = 3) }
-        failAs(Problem.EXPIRED) { read(listOf(alias(owner, "b.example", ttl = 0), text("b.example"))) }
     }
 
     @Test fun anAliasOfTheNameItselfIsNoDnsLink() {

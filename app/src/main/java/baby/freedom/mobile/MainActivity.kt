@@ -51,6 +51,7 @@ import baby.freedom.mobile.browser.EthereumProviders
 import baby.freedom.mobile.browser.X402Payments
 import baby.freedom.mobile.browser.Gateways
 import baby.freedom.mobile.browser.GatewayOriginSweep
+import baby.freedom.mobile.browser.HnsSites
 import baby.freedom.mobile.browser.Adblock
 import baby.freedom.mobile.browser.AppUpdates
 import baby.freedom.mobile.browser.PublicSuffixList
@@ -665,6 +666,14 @@ class MainActivity : ComponentActivity(), PageKeyEvents {
                 TorRouting.setEnabled(this@MainActivity, enabled)
                 if (!enabled) stopTor()
             }
+        }
+
+        // Websites on Handshake names stay open only with the Beta on and Tor off.
+        HnsSites.init(this)
+        lifecycleScope.launch {
+            combine(settings.hnsEnabled, settings.torEnabled) { on, tor -> on && !tor }
+                .distinctUntilChanged()
+                .collect { if (!it) HnsSites.closeAll() }
         }
 
         // External Swarm endpoint / IPFS gateway (#125), followed live

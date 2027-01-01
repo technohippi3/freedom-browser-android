@@ -116,6 +116,8 @@ internal enum class PageConnection(
     Onchain(R.string.page_info_onchain_title, R.string.page_info_onchain_body),
     /** A Radicle repository (`rad://`, #124), browsed from the embedded node. */
     Radicle(R.string.page_info_radicle_title, R.string.page_info_radicle_body),
+    /** An ordinary website on a Handshake name ([HnsSites]), encrypted with the key a resolver gave for it. */
+    Handshake(R.string.hns_page_title, R.string.hns_page_body),
     /** One of the browser's own error pages, standing in for a load that failed. */
     ErrorPage(R.string.page_info_error_title, R.string.page_info_error_body),
     ;
@@ -143,6 +145,7 @@ internal fun pageConnectionFor(url: String, errorPage: Boolean, protocol: Protoc
     // display forms, and the virtual origins they load as (R1-F1).
     if (OnchainAppRef.isWeb3Scheme(u) || OnchainAppRef.isUnderSuffix(u)) return PageConnection.Onchain
     if (RadUrl.isRadScheme(u) || RadUrl.isVirtualUrl(u)) return PageConnection.Radicle
+    if (HnsDnsLink.claims(u) || HnsSites.displayUrlFor(u) != null) return PageConnection.Handshake
     return when {
         u.startsWith("https://", ignoreCase = true) -> PageConnection.Secure
         u.startsWith("http://", ignoreCase = true) -> when {
@@ -260,7 +263,7 @@ private val AddressBadge.Connection.icon: ImageVector
         PageConnection.Onion -> Icons.Filled.Lock
         PageConnection.ErrorPage -> Icons.Outlined.Info
         PageConnection.Swarm, PageConnection.Ipfs, PageConnection.Dweb,
-        PageConnection.Onchain, PageConnection.Radicle -> Icons.Filled.Hub
+        PageConnection.Onchain, PageConnection.Radicle, PageConnection.Handshake -> Icons.Filled.Hub
     }
 
 @StringRes
@@ -711,10 +714,11 @@ internal object SiteData {
                     wv.webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?) = true
 
+                        // WebView 145 asks here about the document given to loadDataWithBaseURL too.
                         override fun shouldInterceptRequest(
                             view: WebView?,
                             request: WebResourceRequest?,
-                        ): WebResourceResponse = WebResourceResponse(
+                        ): WebResourceResponse? = if (request?.isForMainFrame == true) null else WebResourceResponse(
                             "text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)),
                         )
                     }

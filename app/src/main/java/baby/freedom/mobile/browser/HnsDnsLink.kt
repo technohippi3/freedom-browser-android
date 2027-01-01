@@ -13,8 +13,8 @@ internal object HnsDnsLink {
     private const val LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     private val labels = Regex("$LABEL(?:\\.$LABEL)*")
 
-    // With `_dnslink.` in front, the name still has to fit into the 255 bytes of a DNS question.
-    private const val MAX_HOST = 244
+    // With `_443._tcp.` in front, the name still has to fit into the 255 bytes of a DNS question.
+    private const val MAX_HOST = 243
 
     private fun isHost(name: String) = name.length <= MAX_HOST && labels.matches(name)
 
@@ -75,12 +75,23 @@ internal object HnsDnsLink {
     /** The data of the records asked for, as they came. */
     class Records(val data: List<ByteArray>, val expiresMs: Long, val aliased: Boolean)
 
+    const val A = 1
     const val TXT = 16
+    const val AAAA = 28
     const val DNSKEY = 48
-    data class Answer(val content: String, val expiresMs: Long)
+    const val TLSA = 52
+
+    /** Where a name leads, until the records behind it run out. */
+    sealed interface Destination {
+        val expiresMs: Long
+    }
+
+    /** An IPFS content ID. An ordinary website is [HnsSites.Site]. */
+    data class Answer(val content: String, override val expiresMs: Long) : Destination
+
     /** [conclusive]: an authenticated answer about the name, so that no other resolver is asked. */
     enum class Problem(val conclusive: Boolean = false) {
-        UNAVAILABLE, REFUSED, INVALID, UNCONFIRMED, MISSING(true), UNSUPPORTED(true), CONFLICT(true), EXPIRED,
+        UNAVAILABLE, REFUSED, INVALID, UNCONFIRMED, MISSING(true), UNSUPPORTED(true), CONFLICT(true), WEBSITE(true), EXPIRED,
     }
     class Failure(val problem: Problem) : Exception()
 
@@ -109,7 +120,7 @@ internal object HnsDnsLink {
 
     /** RFC 8484 GET with a zero ID. Request AD, without requesting DNSSEC records. */
     fun query(owner: String, type: Int = TXT): ByteArray {
-        require(owner.isEmpty() || isHost(owner.removePrefix("_dnslink.")))
+        require(owner.isEmpty() || isHost(owner.removePrefix(if (type == TLSA) "_443._tcp." else "_dnslink.")))
         val bytes = ByteArrayOutputStream()
         with(DataOutputStream(bytes)) {
             writeShort(0)
@@ -175,7 +186,8 @@ internal object HnsDnsLink {
             fun limit(ttl: Int) {
                 checkWire(ttl >= 0)
                 val remaining = ttl.toLong() - ageSeconds
-                if (remaining <= 0) throw Failure(Problem.EXPIRED)
+                // 0 is a record's last second, not one that has run out.
+                if (remaining < 0) throw Failure(Problem.EXPIRED)
                 lifetime = minOf(lifetime, remaining)
             }
             // A name in lowercase wire form, without compression. Each pointer must lead further back.

@@ -1273,6 +1273,7 @@ fun BrowserWebViewHost(
             RadicleProviders.onTabClosed(id)
             EthereumProviders.onTabClosed(id)
             SiteData.tabClosed(id)
+            HnsSites.tabClosed(id)
             SwarmProviders.onTabClosed(id)
             X402Payments.onTabClosed(id)
             if (wv == null) continue
@@ -1681,6 +1682,7 @@ fun BrowserWebViewHost(
                 }
                 // Remembered zoom levels are keyed by the sites visited (#88).
                 pageZoom.clearAll()
+                HnsSites.forget()
                 // …and so are the sites asked for as desktop sites (#180).
                 desktopSites.clearAll()
                 // …and so are the client certificates picked this run (#316).
@@ -1791,6 +1793,7 @@ fun BrowserWebViewHost(
                 // and a private tab still counted would keep emptying
                 // WebView's certificate table after each normal pick.
                 for (tab in tabs.tabs) ClientCertificates.onTabClosed(tab.id)
+                for (tab in tabs.tabs) HnsSites.tabClosed(tab.id)
             }
             for (wv in webViews.values) {
                 UnverifiedOrigins.release(wv)
@@ -2208,7 +2211,8 @@ private fun buildRefreshableWebView(
             cert.chain,
             steppedTo = (view as? PageWebView)?.historyStepTarget(list.currentIndex),
         )
-        if (certRefusal.arm(reissue.url, certErrorPageHtml(url, host, facts, now, retryUrl = reissue.url))) {
+        val html = HnsSites.refusalPage(url, state.private) ?: certErrorPageHtml(url, host, facts, now, retryUrl = reissue.url)
+        if (certRefusal.arm(reissue.url, html)) {
             Log.i(LOG_TAG, "certificate error for $url → page in place on ${reissue.url} (step ${reissue.step})")
             when (reissue.step) {
                 null, 0 -> view.loadUrl(reissue.url)
@@ -3283,6 +3287,7 @@ private fun buildRefreshableWebView(
                 (view as? PageWebView)?.let { page -> page.passkeys?.committed(url, page) }
                 // Page info's cleanup mark (#442) lasts this one load.
                 SiteData.committed(state.id, url)
+                if (!state.private) HnsSites.shown(state.id, url)
                 // The user's own navigation landing — their address,
                 // Reload, Back / Forward, or a link they tapped — lifts a
                 // JavaScript dialog block (#466, R1-F1); any other commit
@@ -4193,7 +4198,7 @@ private fun buildRefreshableWebView(
                     val url = request?.url?.toString()
                     val lowered = if (mainFrame) {
                         PasskeyGate.fromWorker(url) { gate.mainFrameRequested(url) }
-                    } else if (request != null && isDocumentRequest(false, request.requestHeaders) && Passkeys.onDevice(url)) {
+                    } else if (request != null && isDocumentRequest(false, request.requestHeaders) && Passkeys.withheld(url)) {
                         PasskeyGate.fromWorker(url) { gate.frameRequested(url) }
                     } else {
                         true
@@ -4392,9 +4397,14 @@ private fun buildRefreshableWebView(
                 // now (R1-M1); if it's gone, onion is refused and a retry
                 // gets the "Tor proxy isn't reachable" page.
                 if (isOnionHost(req.url?.host)) TorRouting.externalFailed()
-                if (isOnionHost(req.url?.host) && !TorRouting.isRouted && view != null) {
-                    Log.i(LOG_TAG, "main-frame ${error?.errorCode} for $failed with Tor down → refusal page")
-                    if (onionRefusalByReload(req.method)) {
+                // The same for a Handshake website closed under the load, or
+                // asked for over plain HTTP. That one is loaded by its address:
+                // after a redirect, a reload can still find the page before.
+                val closed = HnsSites.refuses(failed, state.private)
+                val refused = closed || isOnionHost(req.url?.host) && !TorRouting.isRouted
+                if (refused && view != null) {
+                    Log.i(LOG_TAG, "main-frame ${error?.errorCode} for $failed with no route → refusal page")
+                    if (!closed && onionRefusalByReload(req.method)) {
                         view.post { view.reload() }
                     } else {
                         view.post { view.loadUrl(failed) }
@@ -4453,7 +4463,8 @@ private fun buildRefreshableWebView(
             }
 
             // A certificate error (#259). Always refused — there is no
-            // proceed-anyway — and never silently: the navigation it
+            // proceed-anyway, only Handshake websites, whose key is known
+            // by other means ([HnsSites]) — and never silently: the navigation it
             // cancels ends in a synthetic `onPageFinished` for [error]'s
             // URL, which puts up the "connection isn't secure" page
             // (a subresource's error gets no such finish and so no page).
@@ -4462,6 +4473,10 @@ private fun buildRefreshableWebView(
                 handler: SslErrorHandler?,
                 error: SslError?,
             ) {
+                if (error != null && HnsSites.accepts(error, state.private)) {
+                    handler?.proceed()
+                    return
+                }
                 handler?.cancel()
                 val url = error?.url ?: return
                 val cert = error.certificate
@@ -5750,7 +5765,7 @@ internal class PageWebView(context: Context) : WebView(context) {
         browserInitiatedLoad()
         // Never a worker's answer: only the fail-closed side, a document
         // given an origin on this device.
-        if (Passkeys.onDevice(baseUrl)) passkeyLoadStarting(baseUrl)
+        if (Passkeys.withheld(baseUrl)) passkeyLoadStarting(baseUrl)
         super.loadDataWithBaseURL(baseUrl, data, mimeType, encoding, historyUrl)
     }
 
@@ -6296,6 +6311,8 @@ internal fun submitDetourForNavigation(url: String, isForMainFrame: Boolean): Bo
     if (!isForMainFrame) return false
     // A Radicle repository (#124), in either form (`rad:z…` has no `//`).
     if (RadUrl.isRadScheme(url)) return true
+    // A Handshake address: loaded if its site is open, else dropped there.
+    if (HnsDnsLink.claims(url)) return true
     val schemeEnd = url.indexOf("://")
     if (schemeEnd <= 0) return false
     val scheme = url.substring(0, schemeEnd).lowercase()
@@ -6461,6 +6478,8 @@ internal fun interceptVirtualRequest(
     // A `.onion` request with no Tor port routed is refused before
     // anything else looks at it (#143, fail closed).
     TorRouting.refusalFor(req)?.let { return it }
+    // Nor does a Handshake name ever go to system DNS.
+    HnsSites.refusalFor(req, private)?.let { return it }
     // A page's request to the Swarm node's own API — buying stamps,
     // funding the chequebook, reading its wallet or addresses — is refused
     // outright; the dapp surface stays open to reads only, and every write

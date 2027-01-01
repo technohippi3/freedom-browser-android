@@ -30,6 +30,7 @@ import baby.freedom.mobile.browser.HnsDnsLink.Problem
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -61,7 +62,7 @@ class HnsDialogTest {
 
     private fun show(answer: suspend () -> HnsDnsLink.Answer) {
         ui.setContent {
-            HnsPrompt(HnsDnsLink.Address("docs.example", tail), { allowed }, {}, { opened.add(it) }) { name, servers, _ ->
+            HnsPrompt(HnsDnsLink.Address("docs.example", tail), { allowed }, {}, { uri, _ -> opened.add(uri) }) { name, servers, _ ->
                 requests.add("$name " + servers.single())
                 HnsResolver.Attested(answer(), servers.single().host)
             }
@@ -73,11 +74,11 @@ class HnsDialogTest {
         ui.runOnIdle { assertEquals(listOf("docs.example $url"), requests) }
     }
 
-    private fun confirm() {
+    private fun confirm(button: Int = R.string.hns_open) {
         ui.waitUntil(timeoutMillis = 10_000L) {
-            SemanticsProperties.Disabled !in text(R.string.hns_open).fetchSemanticsNode().config
+            SemanticsProperties.Disabled !in text(button).fetchSemanticsNode().config
         }
-        text(R.string.hns_open).performClick()
+        text(button).performClick()
     }
 
     @Test fun changingSavedResolverCannotRedirectAnOpenVisit() {
@@ -95,7 +96,7 @@ class HnsDialogTest {
 
     private fun showSaved(onSettings: (() -> Unit)? = null, saved: () -> List<String>) {
         ui.setContent {
-            HnsPrompt(HnsDnsLink.Address("example"), { true }, {}, { opened.add(it) }, saved(), onSettings) { _, servers, _ ->
+            HnsPrompt(HnsDnsLink.Address("example"), { true }, {}, { uri, _ -> opened.add(uri) }, saved(), onSettings) { _, servers, _ ->
                 requests.addAll(servers.map { it.toString() })
                 HnsResolver.Attested(HnsDnsLink.Answer(cid, Long.MAX_VALUE), servers.last().host)
             }
@@ -125,7 +126,7 @@ class HnsDialogTest {
 
     @Test fun eachServerThatFailedIsNamed() {
         ui.setContent {
-            HnsPrompt(HnsDnsLink.Address("example"), { true }, {}, { opened.add(it) }, two) { _, _, _ ->
+            HnsPrompt(HnsDnsLink.Address("example"), { true }, {}, { uri, _ -> opened.add(uri) }, two) { _, _, _ ->
                 throw HnsResolver.Unanswered(listOf("resolver.example" to Problem.UNAVAILABLE, "second.example" to Problem.REFUSED))
             }
         }
@@ -165,6 +166,26 @@ class HnsDialogTest {
         ui.runOnIdle { assertTrue(opened.isEmpty()) }
         confirm()
         ui.runOnIdle { assertEquals(listOf("ipfs://$cid"), opened) }
+    }
+
+    @Test fun aWebsiteIsShownWithItsAddressAndKeysBeforeItOpens() {
+        val keys = setOf(ByteArray(32) { 1 }.toByteString(), ByteArray(32) { 2 }.toByteString())
+        val addresses = listOf("8.8.8.8", "1.1.1.1").map(InetAddress::getByName)
+        val site = HnsSites.Site("docs.example", url.toHttpUrl(), keys, addresses, Long.MAX_VALUE)
+        val handed = mutableListOf<Pair<String, HnsSites.Site?>>()
+        ui.setContent {
+            HnsPrompt(HnsDnsLink.Address("docs.example", "/a?b"), { true }, {}, { uri, at -> handed += uri to at }, listOf(url)) { _, servers, _ ->
+                HnsResolver.Attested(site, servers.single().host)
+            }
+        }
+        text(R.string.hns_lookup).performClick()
+        ui.onNodeWithText(label(R.string.hns_site_disclosure, "resolver.example")).assertExists()
+        ui.onNodeWithText(label(R.string.hns_site_address, "8.8.8.8, 1.1.1.1")).assertExists()
+        for (key in keys) ui.onNodeWithText(label(R.string.hns_site_fingerprint, key.hex())).assertExists()
+        text(R.string.hns_open).assertDoesNotExist()
+        ui.runOnIdle { assertTrue(handed.isEmpty()) }
+        confirm(R.string.hns_site_open)
+        ui.runOnIdle { assertEquals(listOf("hns://docs.example/a?b" to site), handed) }
     }
 
     @Test fun thePathIsShownAndOpenedButNeverLookedUp() {
@@ -208,7 +229,7 @@ class HnsDialogTest {
         val pending = CompletableDeferred<HnsDnsLink.Answer>()
         ui.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                HnsPrompt(HnsDnsLink.Address("example"), { true }, { dismissed = true }, { opened.add(it) }) { _, _, _ ->
+                HnsPrompt(HnsDnsLink.Address("example"), { true }, { dismissed = true }, { uri, _ -> opened.add(uri) }) { _, _, _ ->
                     try {
                         HnsResolver.Attested(pending.await(), "resolver.example")
                     } finally {
@@ -279,7 +300,7 @@ class HnsDialogTest {
                 server.enqueue(MockResponse().setHeader("Content-Type", "application/dns-message").setBody(body))
             }
             ui.setContent {
-                HnsPrompt(HnsDnsLink.Address("hnsdemo"), { true }, {}, { opened.add(it) }) { name, servers, clock ->
+                HnsPrompt(HnsDnsLink.Address("hnsdemo"), { true }, {}, { uri, _ -> opened.add(uri) }) { name, servers, clock ->
                     HnsResolver.resolve(name, servers, clock, calls)
                 }
             }

@@ -1,16 +1,12 @@
 package baby.freedom.mobile.browser
 
 import android.webkit.WebView
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
@@ -21,29 +17,20 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.core.view.allViews
-import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import baby.freedom.mobile.R
-import baby.freedom.mobile.data.NodeSettings
 import baby.freedom.mobile.ens.EnsRpcConfig
 import baby.freedom.mobile.ui.FreedomTheme
 import baby.freedom.swarm.IpfsInfo
 import baby.freedom.swarm.IpfsStatus
-import baby.freedom.swarm.NodeInfo
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,91 +47,15 @@ import okio.Buffer
 import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.encodeUtf8
 import okio.ByteString.Companion.toByteString
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /** Exercise the actual address bar and renderer submission path with a fresh in-memory session. */
 @RunWith(AndroidJUnit4::class)
-class HnsBrowserTest {
-    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
-    private lateinit var session: TabsSession
-    private val address = "hns://sample"
-    private val tor = mutableStateOf(false)
-    private var starts = 0
-    private fun label(id: Int) = InstrumentationRegistry.getInstrumentation().targetContext.getString(id)
-
-    private val settings by lazy { NodeSettings.get(InstrumentationRegistry.getInstrumentation().targetContext) }
-    private var previousBeta: Boolean? = null
-    private var previousResolvers: List<String>? = null
-
-    private fun savedResolvers() = runBlocking { settings.hnsResolvers.first() }
-    private fun save(urls: List<String>) = runBlocking { settings.editHnsResolvers { urls } }
-
-    private fun setBeta(enabled: Boolean) = runBlocking {
-        if (previousBeta == null) {
-            previousBeta = settings.hnsEnabled.first()
-            previousResolvers = savedResolvers()
-            save(emptyList())
-        }
-        settings.setHnsEnabled(enabled)
-    }
-
-    @After fun restoreBeta() {
-        runBlocking {
-            previousBeta?.let { settings.setHnsEnabled(it) }
-            previousResolvers?.let(::save)
-        }
-    }
-
-    private fun show(
-        info: IpfsInfo = IpfsInfo(),
-        calls: Call.Factory = HnsResolver.client,
-        enabled: Boolean = true,
-    ) {
-        setBeta(enabled)
-        ui.setContent {
-            val memory = viewModel { TabsSession(HOME_URL, SavedStateHandle()) }
-            SideEffect { session = memory }
-            CompositionLocalProvider(LocalHnsCalls provides calls) {
-                FreedomTheme {
-                    BrowserScreen(
-                        nodeInfo = NodeInfo(),
-                        swarmPeers = remember { mutableStateOf(0L) },
-                        ipfsInfo = info,
-                        runNodeEnabled = false,
-                        onToggleRunNode = {},
-                        onEnsureIpfsStarted = { starts++ },
-                        onIpfsToggle = {},
-                        tor = TorControls(enabled = tor.value),
-                    )
-                }
-            }
-        }
-        ui.waitForIdle()
-        ui.waitUntil(10_000L) { session.ready.isCompleted && session.tabs.requestSubmit != null }
-    }
-
-    private fun enter(privateTab: Boolean = false, value: String = address) {
-        val bar = addressBarDescription(privateTab, empty = true)
-        ui.waitUntil(10_000L) { ui.onAllNodesWithContentDescription(bar).fetchSemanticsNodes().size == 1 }
-        ui.onNodeWithContentDescription(bar).performTouchInput { click() }
-        ui.waitUntil(10_000L) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size == 1 }
-        ui.onNode(hasSetTextAction()).performTextInput(value)
-        ui.onNode(hasSetTextAction()).performImeAction()
-    }
-
-    private fun expect(id: Int) {
-        val message = label(id)
-        ui.waitUntil(10_000L) { ui.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty() }
-        if (id != R.string.hns_lookup) ui.onNodeWithText(label(R.string.hns_lookup)).assertDoesNotExist()
-        ui.runOnIdle { assertEquals(0, starts) }
-    }
-
+class HnsBrowserTest : HnsBrowser() {
     @Test fun disabledAddressStaysLocal() {
         val calls = object : Call.Factory {
             override fun newCall(request: okhttp3.Request): Call = error("Unexpected Handshake lookup")

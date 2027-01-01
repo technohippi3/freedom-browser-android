@@ -1428,6 +1428,23 @@ fun BrowserScreen(
         target.beginPendingProbe(probe, source, target = app.virtualUrl(tail))
     }
 
+    // One Handshake prompt, for the tab and the page it was asked on. A page change discards
+    // both consent decisions.
+    var hnsVisit by remember { mutableStateOf<HnsVisit?>(null) }
+    val foreground = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val hnsElsewhere by rememberUpdatedState(
+        (tor.enabled || tor.running || tor.proxy != null) to externalIpfsGateway.isNotEmpty(),
+    )
+    fun hnsAllowed(tab: BrowserState) =
+        HnsDnsLink.allowed(tab.private, tor = hnsElsewhere.first, externalIpfs = hnsElsewhere.second)
+    fun canLookUpHns(visit: HnsVisit) = hnsAllowed(visit.tab) &&
+        !TorRouting.isRouted && Gateways.externalIpfsBase.isEmpty() &&
+        visit.tab === tabs.active && visit.tab.loadGeneration == visit.generation &&
+        foreground.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    fun hnsNotice(message: Int) {
+        scope.launch { snackbarHostState.showSnackbar(Strings.get(message)) }
+    }
+
     fun submit(
         target: BrowserState,
         raw: String,
@@ -1440,8 +1457,25 @@ fun BrowserScreen(
         // `loadUrl`, like [namedByUser] — never an error page's.
         bypassCache: Boolean = false,
     ) {
-        // Only a direct address-bar action may start a Handshake lookup.
-        if (HnsDnsLink.claims(raw)) return
+        // A Handshake website that is open loads like any other. Anything else needs a lookup,
+        // and only the user can ask for one: with an address, or on the page that says it is closed.
+        if (HnsDnsLink.claims(raw)) {
+            val address = HnsDnsLink.address(raw)
+            if (target.private || address == null || !HnsSites.isOpen(address.host)) {
+                val asked = source == SubmitSource.User || source == SubmitSource.Renderer && target.showsErrorPage
+                if (!asked || target !== tabs.active) return
+                keyboard?.hide()
+                focusManager.clearFocus()
+                addressBarEdited = false
+                val visit = address?.let { HnsVisit(target, target.loadGeneration, it) }
+                when {
+                    visit == null -> hnsNotice(R.string.hns_bad_address)
+                    !canLookUpHns(visit) -> hnsNotice(R.string.hns_unavailable)
+                    else -> hnsVisit = visit
+                }
+                return
+            }
+        }
 
         // "Continue once" on the tab's not-cross-checked warning (#96):
         // the one navigation it was shown for, again, with its answer
@@ -1812,39 +1846,41 @@ fun BrowserScreen(
         target.loadUrl(url, namedByUser = namedByUser, bypassCache = bypassCache)
     }
 
-    // Keep a single visit in memory. A page change discards both consent decisions.
-    val hnsGeneration = state.loadGeneration
-    var hnsVisit by remember(state) { mutableStateOf<Pair<Int, HnsDnsLink.Address>?>(null) }
-    val foreground = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    val hnsAllowed by rememberUpdatedState(
-        HnsDnsLink.allowed(state.private, tor.enabled || tor.running || tor.proxy != null, externalIpfsGateway.isNotEmpty()),
-    )
-    fun canLookUpHns() = hnsAllowed && !TorRouting.isRouted && Gateways.externalIpfsBase.isEmpty() &&
-        state === tabs.active && state.loadGeneration == hnsGeneration &&
-        foreground.currentState.isAtLeast(Lifecycle.State.RESUMED)
-    fun hnsNotice(message: Int) {
-        scope.launch { snackbarHostState.showSnackbar(Strings.get(message)) }
-    }
-    hnsVisit?.let { (generation, address) ->
-        if (generation != hnsGeneration || !hnsAllowed) {
-            LaunchedEffect(generation, address) {
+    hnsVisit?.let { visit ->
+        val moved = visit.generation != visit.tab.loadGeneration
+        if (visit.tab !== state) {
+            LaunchedEffect(visit) { hnsVisit = null }
+        } else if (moved || !hnsAllowed(visit.tab)) {
+            LaunchedEffect(visit) {
                 hnsVisit = null
-                hnsNotice(if (generation != hnsGeneration) R.string.hns_interrupted else R.string.hns_unavailable)
+                hnsNotice(if (moved) R.string.hns_interrupted else R.string.hns_unavailable)
             }
         } else {
-            key(state, generation, address) {
+            key(visit) {
                 HnsDialog(
-                    address = address,
-                    allowed = { hnsVisit != null && canLookUpHns() },
+                    address = visit.address,
+                    allowed = { hnsVisit === visit && canLookUpHns(visit) },
                     onDismiss = { hnsVisit = null },
                     onSettings = {
                         hnsVisit = null
                         settingsInitialSection = SettingsSection.Ens
                         showSettings = true
                     },
-                    onOpen = { uri ->
+                    onOpen = { uri, site ->
                         hnsVisit = null
-                        if (canLookUpHns()) submit(state, uri)
+                        if (canLookUpHns(visit)) {
+                            if (site == null) submit(visit.tab, uri)
+                            else scope.launch {
+                                val renew: (Long) -> Unit = { id ->
+                                    tabs.tabs.find { it.id == id }?.let { tab ->
+                                        tabs.dropMemoryCache?.invoke(tab)
+                                        if (tab !== visit.tab) tabs.reloadDocument?.invoke(tab, "https://${site.host}")
+                                    }
+                                }
+                                if (HnsSites.open(context, site, visit.tab.id, renew) { canLookUpHns(visit) }) submit(visit.tab, uri)
+                                else hnsNotice(R.string.hns_site_failed)
+                            }
+                        }
                     },
                 )
             }
@@ -2853,21 +2889,7 @@ fun BrowserScreen(
                         // click.
                         scope.launch {
                             delay(50)
-                            if (!HnsDnsLink.claims(text)) {
-                                submit(state, text)
-                            } else if (state === tabs.active && state.loadGeneration != hnsGeneration) {
-                                hnsNotice(R.string.hns_interrupted)
-                            } else if (state === tabs.active) {
-                                keyboard?.hide()
-                                focusManager.clearFocus()
-                                addressBarEdited = false
-                                val address = HnsDnsLink.address(text)
-                                when {
-                                    address == null -> hnsNotice(R.string.hns_bad_address)
-                                    !canLookUpHns() -> hnsNotice(R.string.hns_unavailable)
-                                    else -> hnsVisit = hnsGeneration to address
-                                }
-                            }
+                            submit(state, text)
                         }
                     },
                     onBack = goBack,

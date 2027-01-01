@@ -157,6 +157,10 @@ internal object Passkeys {
     fun onDevice(url: String?): Boolean =
         permissionOriginKey(url?.removePrefix("blob:"))?.let { deviceOriginPort(it) } != null
 
+    /** Whether a document at [url] gets no passkeys: one [onDevice], or on a Handshake name ([HnsSites]). */
+    fun withheld(url: String?): Boolean =
+        onDevice(url) || permissionOriginKey(url?.removePrefix("blob:"))?.let(HnsSites::isSite) == true
+
     /**
      * Whether [url] is an `http(s)` address, whose document has an origin
      * of its own. Any other (`about:blank`, `blob:`, `data:`) either
@@ -411,7 +415,7 @@ internal class PasskeyGate(private val settings: WebSettings, private val capabl
                 step()
                 return true
             }
-            if (!Passkeys.onDevice(url)) {
+            if (!Passkeys.withheld(url)) {
                 main.post(step)
                 return true
             }
@@ -432,7 +436,7 @@ internal class PasskeyGate(private val settings: WebSettings, private val capabl
          * [fromWorker].
          */
         fun workerDocumentRequested(url: String?): Boolean {
-            if (!Passkeys.onDevice(url)) return true
+            if (!Passkeys.withheld(url)) return true
             return fromWorker(url) { gates.keys.toList().forEach { it.frameRequested(url) } }
         }
     }
@@ -483,7 +487,7 @@ internal class DeviceDocumentHold {
 
     /** The tab asked for a new main-frame document at [url]. */
     fun mainFrameRequested(url: String?) {
-        if (Passkeys.onDevice(url)) {
+        if (Passkeys.withheld(url)) {
             since = true
             held = true
         } else if (Passkeys.ownsOrigin(url)) {
@@ -493,14 +497,14 @@ internal class DeviceDocumentHold {
 
     /** A frame (or a navigation the tab can't tell the frame of) asked for a document at [url]. */
     fun frameRequested(url: String?) {
-        if (!Passkeys.onDevice(url)) return
+        if (!Passkeys.withheld(url)) return
         since = true
         held = true
     }
 
     /** A main-frame document at [url] committed. */
     fun committed(url: String?) {
-        held = since || Passkeys.onDevice(url) ||
+        held = since || Passkeys.withheld(url) ||
             // A document with no origin of its own (`about:blank`, a
             // `blob:` one) may have a device page's.
             (held && !Passkeys.ownsOrigin(url))

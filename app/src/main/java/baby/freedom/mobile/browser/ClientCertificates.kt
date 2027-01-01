@@ -401,6 +401,8 @@ object ClientCertificates {
         val appContext = context.applicationContext
         val host = request.host
         val port = request.port
+        // It would tell who the user is to a site that only a DNS resolver vouches for.
+        if (HnsSites.has("https://$host")) return sendNone(request)
         val ticket = choices.ticket()
         when (val plan = choices.planFor(tab.private, host, port, tab.id, ticket)) {
             ClientCertPlan.SendNone -> {

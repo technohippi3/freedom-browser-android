@@ -508,12 +508,13 @@ internal const val MAX_RADICLE_REQUEST_CONTAINERS = 1_000
  * `http://127.0.0.1:1633/bzz/<ref>/` shares that one origin, so a grant
  * given to one of them would be every root's, and any page could
  * navigate there with an attacker's hash. Content gets its provider on
- * its own per-root virtual origin ([VirtualOrigin]) instead.
+ * its own per-root virtual origin ([VirtualOrigin]) instead. Null for a
+ * Handshake website's too ([holdsNoGrants]).
  */
 internal fun providerOriginKey(raw: String?): String? {
     val key = permissionOriginKey(raw) ?: return null
     if (key == RadUrl.ORIGIN) return null
-    if (isLoopbackGatewayOrigin(key)) return null
+    if (holdsNoGrants(key)) return null
     if (key.startsWith("https://")) return key
     return key.takeIf { loopbackHttpPort(key) != null }
 }
@@ -543,6 +544,15 @@ internal fun isLoopbackGatewayOrigin(originKey: String): Boolean {
     val port = deviceOriginPort(originKey) ?: return false
     return port in Gateways.loopbackGatewayPorts()
 }
+
+/**
+ * Whether [originKey] (a [permissionOriginKey]) holds no provider and no
+ * site permission: a content gateway's own origin
+ * ([isLoopbackGatewayOrigin]), or a Handshake website's ([HnsSites]), for
+ * whose name there is only a resolver's word.
+ */
+internal fun holdsNoGrants(originKey: String): Boolean =
+    isLoopbackGatewayOrigin(originKey) || HnsSites.isSite(originKey)
 
 /**
  * The port of [originKey] (a [permissionOriginKey]) if it's `http://` on

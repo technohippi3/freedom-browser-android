@@ -142,6 +142,8 @@ object AddressLabel {
                 hasAt(authority) -> raw
                 else -> "$scheme://${elideId(authority)}"
             }
+            // Whole, as an ENS name: each label can have an owner of its own.
+            "hns" -> "hns://$authority"
             else -> raw
         }
     }

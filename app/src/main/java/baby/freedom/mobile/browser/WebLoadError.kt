@@ -76,7 +76,7 @@ internal fun netFailureFor(description: String?, errorCode: Int, online: Boolean
     }
 }
 
-private fun escHtml(t: String) =
+internal fun escHtml(t: String) =
     t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
 /** Title and description (HTML, [host] escaped) of the page for [failure]. */

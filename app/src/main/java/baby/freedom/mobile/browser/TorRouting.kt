@@ -30,6 +30,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocketFactory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * `.onion` routing (#143): only onion hosts go through Tor's SOCKS5
@@ -57,6 +59,7 @@ import javax.net.ssl.SSLSocketFactory
  *     [REFUSE_PORT] otherwise, so even a request
  *     no interceptor sees (a WebSocket) can't reach DNS. Chromium's SOCKS5
  *     sends the hostname to the proxy, so nothing resolves locally.
+ *     Handshake websites share the override while Tor is off ([routeSites]).
  *  2. **The interceptor** ([refusalFor], first thing in
  *     `interceptVirtualRequest`): while no Tor port is routed, an onion
  *     document gets a "Tor isn't running" page served in place as the
@@ -187,6 +190,9 @@ object TorRouting {
     /** A bound on the [settingsKnown] wait: a DataStore read takes milliseconds. */
     private const val SETTINGS_WAIT_MS = 5_000L
 
+    /** How long [routeSites] waits for the WebView to confirm its rules. */
+    private const val SITES_WAIT_MS = 5_000L
+
     /** Notified whenever routing state changes, for [awaitExternalVerdict]. */
     private val verdictLock = Object()
 
@@ -238,16 +244,25 @@ object TorRouting {
     @Volatile
     private var routed: SocksEndpoint? = null
 
-    /** The endpoint the last applied (or pending) override names, or `null` for none yet; main thread. */
-    private var target: SocksEndpoint? = null
+    /** What the last applied (or pending) override names, or `null` for none yet; main thread. */
+    private var target: Pair<SocksEndpoint, Sites?>? = null
+
+    /** Every host under these top-level names goes to the proxy of [HnsSites], at [port] on 127.0.0.1, which refuses what isn't open. */
+    internal data class Sites(val port: Int, val roots: Set<String>)
+
+    /** For the Handshake websites opened since the app started. Main thread. */
+    private var sites: Sites? = null
+
+    /** What the WebView confirms to the [routeSites] that waits for it. Main thread. */
+    private var sitesRouted: CompletableDeferred<Sites?>? = null
 
     /** Bumped per override; a stale confirmation is ignored. Main thread. */
     private var generation = 0L
 
     /**
      * Whether the WebView has confirmed an override that doesn't name the
-     * embedded client's port — [REFUSE_PORT], or an external proxy — and
-     * none has been asked for since. Main thread.
+     * embedded client's port — [REFUSE_PORT], an external proxy or the one
+     * of [sites] — and none has been asked for since. Main thread.
      */
     private var refusing = false
 
@@ -288,6 +303,37 @@ object TorRouting {
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
+    }
+
+    /** Settings → Tor. */
+    val isEnabled: Boolean get() = enabled
+
+    /**
+     * Send Handshake websites to the proxy that [wanted] names ([HnsSites]);
+     * true once the WebView has confirmed it, and if it doesn't, all is as
+     * before. The WebView has one override, so they share it with `*.onion`,
+     * and it can name only one proxy. While Tor is off that is theirs, which
+     * refuses an onion host as [REFUSE] does; while Tor is on they have none.
+     * One call at a time. Main thread.
+     */
+    internal suspend fun routeSites(context: Context, wanted: Sites): Boolean {
+        if (supported != true || enabled) return false
+        val before = sites
+        val answer = CompletableDeferred<Sites?>()
+        var routed: Sites? = null
+        try {
+            sitesRouted = answer
+            sites = wanted
+            apply(context)
+            routed = withTimeoutOrNull(SITES_WAIT_MS) { answer.await() }
+        } finally {
+            sitesRouted = null
+            if (routed != wanted) {
+                sites = before
+                apply(context)
+            }
+        }
+        return routed == wanted
     }
 
     /** Settings → Tor switched. Main thread. */
@@ -424,6 +470,8 @@ object TorRouting {
         target = null
         refusing = false
         whenRefusing.clear()
+        sites = null
+        sitesRouted = null
     }
 
     /**
@@ -499,13 +547,17 @@ object TorRouting {
         // Stop routing to the old endpoint before anything else: Tor is
         // stopping, moved, or the client was switched.
         if (desired != routed) routed = null
-        val next = desired ?: REFUSE
-        if (next == target) return
+        val web = sites.takeIf { !enabled }
+        val next = (desired ?: REFUSE) to web
+        if (next == target) {
+            if (refusing) sitesRouted?.complete(web)
+            return
+        }
         val gen = ++generation
         refusing = false
         // Leaving the embedded port whether we refuse or go external.
         val leavesEmbedded = desired == null || external != null
-        val config = proxyConfigFor(next)
+        val config = proxyConfigFor(next.first, web)
         runCatching {
             // Recorded before the call, so a confirmation arriving inside
             // it is matched; reset below if the call throws, so the next
@@ -526,11 +578,13 @@ object TorRouting {
                     whenRefusing.clear()
                     waiting.forEach { it() }
                 }
+                sitesRouted?.complete(web)
             }
         }.onFailure {
             // Keep refusing (routed stays null), and forget the target so
             // the next state update tries again.
             target = null
+            sitesRouted?.complete(null)
             Log.w(TAG, "setProxyOverride failed", it)
         }
     }
@@ -611,6 +665,7 @@ object TorRouting {
      * choice when `null`) for a non-onion URL.
      */
     private fun openConnection(url: URL, route: Proxy?): URLConnection {
+        HnsSites.refuseFetch(url)
         if (!fetchMayReachOnion(url)) return if (route == null) url.openConnection() else url.openConnection(route)
         val endpoint = routed ?: throw RefusedException()
         // By address (a literal, no lookup), where the listener binds:
@@ -1599,13 +1654,20 @@ object TorRouting {
      * Reverse bypass: the proxy applies *only* to the listed hosts. Both
      * spellings of an onion name, since Chromium keeps a trailing dot in
      * the host and the pattern is matched as written. SOCKS5 only (no
-     * SOCKS4 fallback, which can't carry a hostname).
+     * SOCKS4 fallback, which can't carry a hostname). With [sites], theirs
+     * takes the place of [endpoint] ([routeSites]).
      */
-    internal fun proxyConfigFor(endpoint: SocksEndpoint): ProxyConfig =
+    internal fun proxyConfigFor(endpoint: SocksEndpoint, sites: Sites? = null): ProxyConfig =
         ProxyConfig.Builder()
-            .addProxyRule("socks5://${endpoint.authority}")
+            .addProxyRule(if (sites == null) "socks5://${endpoint.authority}" else "http://127.0.0.1:${sites.port}")
             .addBypassRule("*.onion")
             .addBypassRule("*.onion.")
+            .apply {
+                for (root in sites?.roots.orEmpty()) for (host in listOf(root, "*.$root")) {
+                    addBypassRule(host)
+                    addBypassRule("$host.")
+                }
+            }
             .setReverseBypassEnabled(true)
             .build()
 

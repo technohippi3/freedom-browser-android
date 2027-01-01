@@ -27,7 +27,7 @@ import baby.freedom.mobile.ens.NameSystem
  *       (every tenant of a user-content platform is its own owner —
  *       see [PublicSuffixList])
  *   `swarm.eth/docs` / `bzz://swarm.eth` → `swarm.eth`
- *   `pay.vitalik.eth/x` → `pay.vitalik.eth` (ENS names never collapse)
+ *   `pay.builder.eth/x` → `pay.builder.eth` (ENS names never collapse)
  *   `bzz://a1b2…f9/index.html` → `bzz://a1b2c3…d4e5`
  *   `http://127.0.0.1:1633/x` → `127.0.0.1`
  *
@@ -47,9 +47,9 @@ object AddressLabel {
      * trusts. ENS has no such boundary: every label is a name in its
      * own right, with its own owner and its own resolver, and a subname
      * can be emancipated from its parent (NameWrapper) or minted by an
-     * open subname registrar. `pay.vitalik.eth` is therefore *not*
-     * vitalik.eth and may point its contenthash anywhere; folding it
-     * into a bold `vitalik.eth` would have the capsule vouch for a name
+     * open subname registrar. `pay.builder.eth` is therefore *not*
+     * builder.eth and may point its contenthash anywhere; folding it
+     * into a bold `builder.eth` would have the capsule vouch for a name
      * the user is not on. ENS names are shown whole.
      */
     private val ENS_TLDS: Set<String> =
@@ -137,7 +137,7 @@ object AddressLabel {
                 // [looksLikeHost]). Eliding would hide the `@` and leave
                 // something domain-shaped — `paypal…com` from
                 // `paypal\\@aaaaaaaaaaaa.com`, `evil%4….eth` from
-                // `evil%40vitalik.eth` — so this holds with a backslash
+                // `evil%40builder.eth` — so this holds with a backslash
                 // and for a percent-encoded `@` too.
                 hasAt(authority) -> raw
                 else -> "$scheme://${elideId(authority)}"
@@ -213,8 +213,8 @@ object AddressLabel {
      *
      * That depends on who loads it. Text [EnsInput.parse] takes as a
      * name (everything up to the first `/`, `?` or `#`, ending in an ENS
-     * suffix) goes to the resolver whole: `paypal.com\vitalik.eth` is
-     * the name `paypal.com\vitalik.eth`, which ENSIP-15 refuses, and the
+     * suffix) goes to the resolver whole: `paypal.com\builder.eth` is
+     * the name `paypal.com\builder.eth`, which ENSIP-15 refuses, and the
      * bar keeps it as given over that error page. Cutting it at the
      * backslash would rest the capsule on `paypal.com` there (the #478
      * class). So for a name a backslash is just a character of it, and
@@ -262,10 +262,10 @@ object AddressLabel {
         // otherwise.
         if (authority.contains('\\')) return false
         // Nor is one carrying an `@`. A name or a content id has no
-        // userinfo, so `ens://evil@vitalik.eth` (from another app's link
-        // or a page's own navigation) is the name `evil@vitalik.eth`,
+        // userinfo, so `ens://evil@builder.eth` (from another app's link
+        // or a page's own navigation) is the name `evil@builder.eth`,
         // which the resolver refuses — and stripping the `evil@` here
-        // would have the capsule rest on `vitalik.eth` over that error
+        // would have the capsule rest on `builder.eth` over that error
         // page (#478). This runs only for the bare-name form and the
         // content-addressed schemes; `https://user@host` keeps its
         // userinfo strip in [hostLabel], where it matches what loads.
@@ -285,15 +285,15 @@ object AddressLabel {
      * on screen.
      *
      * A label shown as typed because it carries userinfo
-     * (`aaaa…aaaa@vitalik.eth`, from `ens://<64 a's>@vitalik.eth`) is only
+     * (`aaaa…aaaa@builder.eth`, from `ens://<64 a's>@builder.eth`) is only
      * honest while the `@` is visible. Left to the capsule's middle
      * ellipsis, a long userinfo is exactly the part that gets cut, and
-     * the capsule rests on `aaaaaaa…italik.eth`, with the `@` gone and
+     * the capsule rests on `aaaaaaa…uilder.eth`, with the `@` gone and
      * the name after it reading like the name being visited.
      *
      * The `@` kept is the last one (literal or `%40`) *in the label's
      * authority* — where a userinfo strip would cut — never one in the
-     * path: `ens://<64 a's>@vitalik.eth/@paypal.com` must not rest on
+     * path: `ens://<64 a's>@builder.eth/@paypal.com` must not rest on
      * `ens://aa…@paypal.com`, which drops both the real `@` and the name
      * after it and reads as a visit to `paypal.com`. The authority is
      * split the way [restingUnmarked] splits it (after `scheme://`, up
@@ -302,11 +302,11 @@ object AddressLabel {
      *
      * For such a label that doesn't [fits], the shortening is done here,
      * around that `@`: first the part before it keeps a shorter and
-     * shorter head (`ens://aaaa…@vitalik.eth`); then whatever follows
+     * shorter head (`ens://aaaa…@builder.eth`); then whatever follows
      * the authority (the path, query, fragment) keeps a shorter and
-     * shorter head, down to a bare `…` (`e…@vitalik.eth…`); and only
+     * shorter head, down to a bare `…` (`e…@builder.eth…`); and only
      * then does the rest of the authority give up its middle, keeping
-     * its tail (`e…@…lik.eth`). The result is the longest such
+     * its tail (`e…@…der.eth`). The result is the longest such
      * candidate that fits, so the capsule's own ellipsis never runs on
      * it. No cut splits a surrogate pair (a "character" here is a whole
      * code point when it is a pair), and a `…` marks only a part that

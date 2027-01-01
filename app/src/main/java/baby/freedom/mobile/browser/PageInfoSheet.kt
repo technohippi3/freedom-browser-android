@@ -764,7 +764,7 @@ internal fun certificateRows(cert: CertFacts, day: (Long) -> String): List<Pair<
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PageInfoSheet(
-    /** The site as the address bar names it (`example.org`, `vitalik.eth`). */
+    /** The site as the address bar names it (`example.org`, `builder.eth`). */
     site: String,
     connection: PageConnection?,
     certificate: CertFacts?,

@@ -152,7 +152,8 @@ internal fun HnsPrompt(
                     when (val answer = current.answer) {
                         is HnsDnsLink.Answer -> {
                             Text(stringResource(R.string.hns_disclosure, current.host))
-                            Text(stringResource(R.string.hns_content, answer.content + address.tail))
+                            Text(answer.uri + address.tail)
+                            if (answer.ipns) Text(stringResource(R.string.hns_ipns_note))
                         }
                         is HnsSites.Site -> {
                             Text(stringResource(R.string.hns_site_disclosure, current.host))
@@ -182,7 +183,7 @@ internal fun HnsPrompt(
                             attested = null
                             problems = listOf(current.host to Problem.EXPIRED)
                         } else when (val answer = current.answer) {
-                            is HnsDnsLink.Answer -> onOpen("ipfs://" + answer.content + address.tail, null)
+                            is HnsDnsLink.Answer -> onOpen(answer.uri + address.tail, null)
                             is HnsSites.Site -> onOpen("hns://" + address.host + address.tail, answer)
                         }
                     } else {

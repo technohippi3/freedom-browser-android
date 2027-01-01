@@ -4,6 +4,7 @@ import baby.freedom.mobile.ens.Base32
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.math.BigInteger
 
 /** Only a name explicitly entered by the user. Never treat a bare word as HNS. */
 internal object HnsDnsLink {
@@ -69,6 +70,23 @@ internal object HnsDnsLink {
         return v1.takeIf { cid.matches(it) && VirtualOrigin.normalizeCid(it) == it }
     }
 
+    // A base36 CIDv1 of a libp2p key: an Ed25519 key itself, or the SHA-256 of another one.
+    private val publisher = Regex("k[1-9a-z][0-9a-z]{54,60}")
+    private val inlineKey = byteArrayOf(1, 0x72, 0, 36, 8, 1, 18, 32)
+    private val hashedKey = byteArrayOf(1, 0x72, 0x12, 32)
+
+    /** An IPNS key in the spelling that is also its origin. `12D3Koo…` and `Qm…` are the older ones. */
+    private fun publisherKey(id: String): String? {
+        val bytes = when {
+            publisher.matches(id) -> BigInteger(id.substring(1), 36).toByteArray()
+            id.length in 46..52 && (id.startsWith("12D3Koo") || id.startsWith("Qm")) ->
+                byteArrayOf(1, 0x72) + (VirtualOrigin.base58Decode(id) ?: return null)
+            else -> return null
+        }
+        val known = listOf(inlineKey, hashedKey).any { bytes.size == it.size + 32 && bytes.copyOf(it.size).contentEquals(it) }
+        return if (known) "k" + BigInteger(bytes).toString(36) else null
+    }
+
     /** [aliased]: the records belong to another name, which a CNAME here points to. */
     data class Reply(val links: List<String>, val expiresMs: Long, val aliased: Boolean = false)
 
@@ -86,8 +104,10 @@ internal object HnsDnsLink {
         val expiresMs: Long
     }
 
-    /** An IPFS content ID. An ordinary website is [HnsSites.Site]. */
-    data class Answer(val content: String, override val expiresMs: Long) : Destination
+    /** An IPFS content ID, or with [ipns] the key of whoever publishes there. An ordinary website is [HnsSites.Site]. */
+    data class Answer(val content: String, override val expiresMs: Long, val ipns: Boolean = false) : Destination {
+        val uri: String get() = (if (ipns) "ipns://" else "ipfs://") + content
+    }
 
     /** [conclusive]: an authenticated answer about the name, so that no other resolver is asked. */
     enum class Problem(val conclusive: Boolean = false) {
@@ -109,13 +129,14 @@ internal object HnsDnsLink {
         val links = (prefix.links + if (apex.aliased) emptyList() else apex.links).filter { it.startsWith("dnslink=") }
         if (links.isEmpty()) throw Failure(Problem.MISSING)
         // A name can link to other networks too. The DNSLink spec has clients ignore those.
-        val targets = links.filter { it.startsWith("dnslink=/ipfs/") }
-            .map { contentId(it.removePrefix("dnslink=/ipfs/")) }.distinct()
-        if (targets.size > 1) throw Failure(Problem.CONFLICT)
-        val id = targets.singleOrNull() ?: throw Failure(Problem.UNSUPPORTED)
+        fun idsOn(network: String) = links.filter { it.startsWith("dnslink=/$network/") }.map { it.removePrefix("dnslink=/$network/") }
+        val targets = (idsOn("ipfs").map { contentId(it) to false } + idsOn("ipns").map { publisherKey(it) to true }).distinct()
+        if (targets.all { (id) -> id == null }) throw Failure(Problem.UNSUPPORTED)
+        val target = targets.singleOrNull()
+        val id = target?.first ?: throw Failure(Problem.CONFLICT)
         val expiry = minOf(prefix.expiresMs, apex.expiresMs)
         if (clock() >= expiry) throw Failure(Problem.EXPIRED)
-        return Answer(id, expiry)
+        return Answer(id, expiry, ipns = target.second)
     }
 
     /** RFC 8484 GET with a zero ID. Request AD, without requesting DNSSEC records. */

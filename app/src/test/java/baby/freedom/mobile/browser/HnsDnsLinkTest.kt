@@ -358,6 +358,49 @@ class HnsDnsLinkTest {
         }
     }
 
+    private val key = "k51qzi5uqu5dg7hrs1jyr49oygapxsw71v7pv43rk8lemejo9h2m3hkzvww8io"
+    // The RSA key of the IPFS gateway conformance fixtures.
+    private val hashed = "k2k4r8m7xvggw5pxxk3abrkwyer625hg01hfyggrai7lk1m63fuihi7w"
+    private fun ipns(id: String) = Answer("dnslink=/ipns/$id", 5000)
+
+    @Test fun anIpnsKeyIsItsOwnOrigin() {
+        val spellings = mapOf(
+            key to "12D3KooW9tJMax94Lrqw7Y5Qw36viGQAS2gTEPQ5Wg1vTk7xPfQs",
+            hashed to "QmVujd5Vb7moysJj8itnGufN7MEtPRCNHkKpNuA4onsRa3",
+        )
+        for ((id, older) in spellings) {
+            val answer = resolve(listOf(ipns(id)), listOf(ipns(older)))
+            assertEquals(Answer(id, 5000, ipns = true), answer)
+            assertEquals("ipns://$id", answer.uri)
+            val url = requireNotNull(VirtualOrigin.toVirtualUrl(answer.uri))
+            assertEquals(ContentRoot.IpnsKey(id), VirtualOrigin.parseHostOfUrl(url))
+            assertEquals(answer.uri, VirtualOrigin.displayUrlFor(url)?.trimEnd('/'))
+            assertEquals(answer, resolve(listOf(ipns(older))))
+        }
+        assertEquals("ipfs://$raw", resolve(listOf(first)).uri)
+    }
+
+    @Test fun aKeyAndContentOrTwoKeysConflict() {
+        failAs(Problem.CONFLICT) { resolve(listOf(ipns(key)), listOf(first)) }
+        failAs(Problem.CONFLICT) { resolve(listOf(ipns(key), ipns(hashed))) }
+        // An unusable link leaves open which of the two was meant. Two of them leave nothing.
+        failAs(Problem.CONFLICT) { resolve(listOf(ipns("site.example"), first)) }
+        failAs(Problem.UNSUPPORTED) { resolve(listOf(ipns("site.example"), Answer("dnslink=/ipfs/none", 5000))) }
+        failAs(Problem.EXPIRED) { resolve(listOf(ipns(key)), now = 5000) }
+    }
+
+    @Test fun otherNamesPathsAndUnknownKeysAreRefused() {
+        for (id in listOf(
+            "site.example", "site", "", "$key/", "$key/path", "$key?x", "$key#x", "$key.", " $key",
+            key.uppercase(), "k0" + hashed.drop(1), "k" + "1".repeat(61), "k" + "a".repeat(63),
+            "k2jmtxw8rjh1z69c6not3wtdxb0u3urbzhyll1t9jg6ox26dhi5sfi1m", // the content ID of a dag-pb block
+            key.dropLast(1), hashed.dropLast(1), "k61" + key.drop(3), "k2k5" + hashed.drop(4),
+            "12D3Koo", "12D3KooW9tJMax94Lrqw7Y5Qw36viGQAS2gTEPQ5Wg1vTk7xPfQ", "12D3Koo" + "1".repeat(45), "Qm" + "1".repeat(44),
+        )) {
+            failAs(Problem.UNSUPPORTED) { resolve(listOf(ipns(id))) }
+        }
+    }
+
     @Test fun anAliasCanBePointedToFromTheAnswer() {
         // `_dnslink.sample CNAME b.<.sample>`, and the TXT record's owner points into that alias.
         val question = HnsDnsLink.query(owner).size

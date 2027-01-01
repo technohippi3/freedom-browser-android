@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
@@ -246,6 +247,17 @@ class HnsBrowserTest : HnsBrowser() {
         ),
     )
 
+    @Test fun anIpnsKeyReachesAVisiblePageOnItsOwnOrigin() = visit(
+        disableAtConfirmation = false,
+        root = ContentRoot.IpnsKey("k51qzi5uqu5dg7hrs1jyr49oygapxsw71v7pv43rk8lemejo9h2m3hkzvww8io"),
+        replies = listOf(
+            "AACBoAABAAEAAAAACF9kbnNsaW5rB2huc2RlbW8AABAAAcAMABAAAQAAAFoATUxkbnNsaW5rPS9pcG5z" +
+                "L2s1MXF6aTV1cXU1ZGc3aHJzMWp5cjQ5b3lnYXB4c3c3MXY3cHY0M3JrOGxlbWVqbzloMm0zaGt6dnd3OGlv",
+            "AACBoAABAAAAAQAAB2huc2RlbW8AABAAAcAMAAYAAQAAADwAIAJuc8AMBG1haWzADAAAAAEAAAB4AAAA" +
+                "PAAADhAAAAA8",
+        ),
+    )
+
     private fun visit(
         disableAtConfirmation: Boolean,
         overrideSaved: Boolean = false,
@@ -253,6 +265,7 @@ class HnsBrowserTest : HnsBrowser() {
         name: String = "hnsdemo",
         path: String = "",
         fragment: String = "",
+        root: ContentRoot = ContentRoot.Ipfs("bafkreifhanafjxreb27yihhuexfntbbst2xdkva3yc6ai37pmfqaypreb4"),
         replies: List<String> = listOf(
             "AACBoAABAAEAAAAACF9kbnNsaW5rB2huc2RlbW8AABAAAcAMABAAAQAAAFoASklkbnNsaW5rPS9pcGZz" +
                 "L2JhZmtyZWlmaGFuYWZqeHJlYjI3eWloaHVleGZudGJic3QyeGRrdmEzeWM2YWkzN3BtZnFheXByZWI0",
@@ -268,10 +281,10 @@ class HnsBrowserTest : HnsBrowser() {
             .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
             .proxy(java.net.Proxy.NO_PROXY)
             .build()
-        val cid = "bafkreifhanafjxreb27yihhuexfntbbst2xdkva3yc6ai37pmfqaypreb4"
-        val uri = "ipfs://$cid$path$fragment"
+        val site = if (root is ContentRoot.IpnsKey) "ipns/${root.key}" else "ipfs/${(root as ContentRoot.Ipfs).cid}"
+        val uri = site.replace("/", "://") + path + fragment
         // The address bar leaves out the fragment of any IPFS page.
-        val shown = "ipfs://$cid$path"
+        val shown = uri.removeSuffix(fragment)
         val html = """<!doctype html><html><head><meta charset="utf-8"><title>Freedom offline HNS visit</title></head><body><main><h1>Handshake page loaded</h1><p>Private DNSLink fixture 7321</p></main></body></html>""" + "\n"
         assertEquals("a7034054de240ebf841cf425cad984329eae35541bc0bc046fef61600c3e240f", html.encodeUtf8().sha256().hex())
         val methods = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -289,7 +302,7 @@ class HnsBrowserTest : HnsBrowser() {
                     override fun dispatch(request: RecordedRequest): MockResponse {
                         val method = request.method.orEmpty()
                         // The app first asks whether the content is there at all, then for the page.
-                        val expected = "/ipfs/$cid" + if (method == "HEAD") "" else path
+                        val expected = "/$site" + if (method == "HEAD") "" else path
                         if (request.path?.trimEnd('/') != expected || method !in setOf("HEAD", "GET")) {
                             if (request.path?.endsWith("/favicon.ico") != true) unexpected.set(true)
                             return MockResponse().setResponseCode(404)
@@ -338,6 +351,7 @@ class HnsBrowserTest : HnsBrowser() {
                         assertEquals("/dns-query?dns=$parameter", request.path)
                         assertEquals("application/dns-message", request.getHeader("Accept"))
                     }
+                    ui.onAllNodesWithText(label(R.string.hns_ipns_note)).assertCountEquals(if (root is ContentRoot.IpnsKey) 1 else 0)
                     val open = ui.onNodeWithText(label(R.string.hns_open))
                     ui.waitUntil(10_000L) { SemanticsProperties.Disabled !in open.fetchSemanticsNode().config }
                     ui.runOnIdle { assertEquals(0, starts) }
@@ -355,7 +369,7 @@ class HnsBrowserTest : HnsBrowser() {
                     open.performTouchInput { click() }
                     ui.waitUntil(20_000L) { methods.contains("GET") }
                     assertEquals("HEAD", methods.peek())
-                    val origin = requireNotNull(VirtualOrigin.originFor(ContentRoot.Ipfs(cid)))
+                    val origin = requireNotNull(VirtualOrigin.originFor(root))
                     val painted = AtomicBoolean()
                     ui.waitUntil(20_000L) {
                         ui.runOnUiThread {

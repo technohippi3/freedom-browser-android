@@ -49,13 +49,14 @@ class HnsDialogTest {
     private val opened = mutableListOf<String>()
     private val cid = "bafkreiafamzsp5bapvbpmqgich7rdidmw4k7qj2p7247e54re6egincuuy"
     private var allowed = true
+    private var tail = ""
     private val url = "https://resolver.example/dns-query"
 
     private fun text(id: Int) = ui.onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(id))
 
     private fun show(answer: suspend () -> HnsDnsLink.Answer) {
         ui.setContent {
-            HnsPrompt("example", { allowed }, {}, { opened.add(it) }) { name, endpoint, _ ->
+            HnsPrompt(HnsDnsLink.Address("docs.example", tail), { allowed }, {}, { opened.add(it) }) { name, endpoint, _ ->
                 requests.add("$name $endpoint")
                 answer()
             }
@@ -64,7 +65,7 @@ class HnsDialogTest {
         ui.onNode(hasSetTextAction()).performTextInput(url)
         ui.runOnIdle { assertTrue(requests.isEmpty() && opened.isEmpty()) }
         text(R.string.hns_lookup).performClick()
-        ui.runOnIdle { assertEquals(listOf("example $url"), requests) }
+        ui.runOnIdle { assertEquals(listOf("docs.example $url"), requests) }
     }
 
     private fun confirm() {
@@ -77,7 +78,7 @@ class HnsDialogTest {
     @Test fun changingSavedResolverCannotRedirectAnOpenVisit() {
         val saved = mutableStateOf(url)
         ui.setContent {
-            HnsPrompt("example", { true }, {}, { opened.add(it) }, saved.value) { _, endpoint, _ ->
+            HnsPrompt(HnsDnsLink.Address("example"), { true }, {}, { opened.add(it) }, saved.value) { _, endpoint, _ ->
                 requests.add(endpoint.toString())
                 HnsDnsLink.Answer(cid, Long.MAX_VALUE)
             }
@@ -115,6 +116,15 @@ class HnsDialogTest {
         ui.runOnIdle { assertEquals(listOf("ipfs://$cid"), opened) }
     }
 
+    @Test fun thePathIsShownAndOpenedButNeverLookedUp() {
+        tail = "/guide/?page=2#part"
+        show { HnsDnsLink.Answer(cid, Long.MAX_VALUE) }
+        ui.onNodeWithText("hns://docs.example").assertExists()
+        ui.onNodeWithText("ipfs://$cid$tail").assertExists()
+        confirm()
+        ui.runOnIdle { assertEquals(listOf("ipfs://$cid$tail"), opened) }
+    }
+
     @Test fun changedPolicyPreventsHandoff() {
         show { HnsDnsLink.Answer(cid, Long.MAX_VALUE) }
         ui.runOnIdle { allowed = false }
@@ -147,7 +157,7 @@ class HnsDialogTest {
         val pending = CompletableDeferred<HnsDnsLink.Answer>()
         ui.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                HnsPrompt("example", { true }, { dismissed = true }, { opened.add(it) }) { _, _, _ ->
+                HnsPrompt(HnsDnsLink.Address("example"), { true }, { dismissed = true }, { opened.add(it) }) { _, _, _ ->
                     try {
                         pending.await()
                     } finally {
@@ -218,7 +228,7 @@ class HnsDialogTest {
                 server.enqueue(MockResponse().setHeader("Content-Type", "application/dns-message").setBody(body))
             }
             ui.setContent {
-                HnsPrompt("hnsdemo", { true }, {}, { opened.add(it) }) { name, endpoint, clock ->
+                HnsPrompt(HnsDnsLink.Address("hnsdemo"), { true }, {}, { opened.add(it) }) { name, endpoint, clock ->
                     HnsResolver.resolveWith(name, endpoint, clock, calls)
                 }
             }

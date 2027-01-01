@@ -1,15 +1,22 @@
 package baby.freedom.mobile.browser
 
+import baby.freedom.mobile.ens.Base32
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 
-/** Only a root name explicitly entered by the user. Never treat a bare word as HNS. */
+/** Only a name explicitly entered by the user. Never treat a bare word as HNS. */
 internal object HnsDnsLink {
     fun allowed(privateTab: Boolean, tor: Boolean, externalIpfs: Boolean) =
         !privateTab && !tor && !externalIpfs
 
-    private val label = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+    private const val LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    private val labels = Regex("$LABEL(?:\\.$LABEL)*")
+
+    // With `_dnslink.` in front, the name still has to fit into the 255 bytes of a DNS question.
+    private const val MAX_HOST = 244
+
+    private fun isHost(name: String) = name.length <= MAX_HOST && labels.matches(name)
 
     // Special-use, local-network and Freedom names. The desktop browser refuses the same ones.
     private val reserved = setOf(
@@ -20,21 +27,50 @@ internal object HnsDnsLink {
     )
 
     // `hns: what is it` stays a search.
-    private val address = Regex("""\s*hns:(?!\s+[^\s/\\]).*""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val scheme = Regex("""\s*hns:(?!\s+[^\s/\\]).*""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
-    fun claims(text: String) = address.matches(text)
+    fun claims(text: String) = scheme.matches(text)
 
-    fun root(text: String): String? {
+    /** The name to look up, and the path, query and fragment to open there (empty for the front page). */
+    data class Address(val host: String, val tail: String = "")
+
+    /** `null` when [text] is malformed, or its last label belongs to the ordinary DNS or to Freedom. */
+    fun address(text: String): Address? {
         val value = text.trim()
-        if (value.any { it.code !in 33..126 } || !value.startsWith("hns://", ignoreCase = true)) return null
-        return value.substring(6).removeSuffix("/").lowercase().takeIf { label.matches(it) && it !in reserved }
+        if (!value.startsWith("hns://", ignoreCase = true)) return null
+        val rest = value.substring(6)
+        val end = rest.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) rest.length else it }
+        // Before lowercase(), which turns the Kelvin sign into an ASCII k.
+        if ((0 until end).any { rest[it].code !in 33..126 }) return null
+        val host = rest.substring(0, end).lowercase()
+        // 192.0.2.1 is an IP address, although `1` can be a Handshake name.
+        if (!isHost(host) || ('.' in host && host.all { it == '.' || it in '0'..'9' })) return null
+        val root = host.substringAfterLast('.')
+        if (root in reserved || PublicSuffixList.isIcannTld(root)) return null
+        // ASCII only, so that the confirmation can't show another order than the one it opens.
+        val tail = rest.substring(end).encodeToByteArray()
+            .joinToString("") {
+                val octet = it.toUByte()
+                if (octet in 33u..126u) octet.toInt().toChar().toString()
+                else "%" + octet.toString(16).uppercase().padStart(2, '0')
+            }
+        if (!DwebPath.isContainedPath(DwebPath.pathnameOf(tail))) return null
+        return Address(host, if (tail == "/" || tail.isEmpty()) "" else "/" + tail.removePrefix("/"))
     }
 
     // Lowercase base32 CIDv1, raw or dag-pb, sha2-256 with exactly 32 digest bytes.
     // The first two bits after the prefix and the final two padding bits must be zero.
     private val cid = Regex("baf(?:krei|ybei)[a-h][a-z2-7]{50}[aeimquy4]")
 
-    data class Reply(val links: List<String>, val expiresMs: Long)
+    /** A supported content ID in that one spelling, so that the same ID never conflicts with itself. `Qm…` is the older one. */
+    private fun contentId(id: String): String? {
+        val multihash = if (id.length == 46 && id.startsWith("Qm")) VirtualOrigin.base58Decode(id) ?: return null else null
+        val v1 = if (multihash == null) id else "b" + Base32.encodeLower(byteArrayOf(0x01, 0x70) + multihash)
+        return v1.takeIf { cid.matches(it) && VirtualOrigin.normalizeCid(it) == it }
+    }
+
+    /** [aliased]: the records belong to another name, which a CNAME here points to. */
+    data class Reply(val links: List<String>, val expiresMs: Long, val aliased: Boolean = false)
     data class Answer(val content: String, val expiresMs: Long)
     enum class Problem { UNAVAILABLE, REFUSED, INVALID, UNCONFIRMED, MISSING, UNSUPPORTED, CONFLICT, EXPIRED }
     class Failure(val problem: Problem) : Exception()
@@ -45,16 +81,18 @@ internal object HnsDnsLink {
         clock: () -> Long,
         lookup: suspend (String) -> Reply,
     ): Answer {
-        require(label.matches(name))
+        require(isHost(name))
         val prefix = lookup("_dnslink.$name")
         val apex = lookup(name)
-        val links = (prefix.links + apex.links).filter { it.startsWith("dnslink=") }
+        // DNSLink delegates with an alias at `_dnslink.` only. One at the name itself leads to the
+        // records of whoever hosts an ordinary website there.
+        val links = (prefix.links + if (apex.aliased) emptyList() else apex.links).filter { it.startsWith("dnslink=") }
         if (links.isEmpty()) throw Failure(Problem.MISSING)
         // A name can link to other networks too. The DNSLink spec has clients ignore those.
-        val targets = links.filter { it.startsWith("dnslink=/ipfs/") }.distinct()
+        val targets = links.filter { it.startsWith("dnslink=/ipfs/") }
+            .map { contentId(it.removePrefix("dnslink=/ipfs/")) }.distinct()
         if (targets.size > 1) throw Failure(Problem.CONFLICT)
-        val id = targets.singleOrNull().orEmpty().removePrefix("dnslink=/ipfs/")
-        if (!cid.matches(id) || VirtualOrigin.normalizeCid(id) != id) throw Failure(Problem.UNSUPPORTED)
+        val id = targets.singleOrNull() ?: throw Failure(Problem.UNSUPPORTED)
         val expiry = minOf(prefix.expiresMs, apex.expiresMs)
         if (clock() >= expiry) throw Failure(Problem.EXPIRED)
         return Answer(id, expiry)
@@ -62,7 +100,7 @@ internal object HnsDnsLink {
 
     /** RFC 8484 GET with a zero ID. Request AD, without requesting DNSSEC records. */
     fun query(owner: String): ByteArray {
-        require(label.matches(owner.removePrefix("_dnslink.")))
+        require(isHost(owner.removePrefix("_dnslink.")))
         val bytes = ByteArrayOutputStream()
         with(DataOutputStream(bytes)) {
             writeShort(0)
@@ -105,8 +143,6 @@ internal object HnsDnsLink {
             if (status == 5) throw Failure(Problem.REFUSED)
             if (status != 0 && status != 3) throw Failure(Problem.UNAVAILABLE)
             if (flags and 0x20 == 0) throw Failure(Problem.UNCONFIRMED)
-            checkWire(status == 0 || count == 0)
-            val result = mutableListOf<String>()
             var lifetime = 300L
             fun limit(ttl: Int) {
                 checkWire(ttl >= 0)
@@ -114,50 +150,67 @@ internal object HnsDnsLink {
                 if (remaining <= 0) throw Failure(Problem.EXPIRED)
                 lifetime = minOf(lifetime, remaining)
             }
-            // Map each known wire boundary to its matching suffix in the question.
-            // A pointer may follow literal labels. Never follow a pointer or accept an alias.
-            val suffixes = mutableMapOf<Int, Int>()
-            var index = 0
-            while (true) {
-                suffixes[12 + index] = index
-                val length = question[index].toInt()
-                if (length == 0) break
-                index += 1 + length
-            }
-            repeat(count) {
-                var expected = 0
+            // A name in lowercase wire form, without compression. Each pointer must lead further back.
+            fun name(): String {
+                val start = wire.size - input.available()
+                var at = start
+                var floor = start
+                var end = 0
+                val name = StringBuilder()
+                fun octet(i: Int) = wire.getOrNull(i)?.toUByte()?.toInt() ?: throw Failure(Problem.INVALID)
                 while (true) {
-                    val offset = wire.size - input.available()
-                    val length = input.readUnsignedByte()
+                    val length = octet(at)
                     if (length >= 192) {
-                        val target = ((length and 63) shl 8) or input.readUnsignedByte()
-                        checkWire(suffixes[target] == expected)
-                        suffixes[offset] = expected
-                        break
+                        val target = ((length and 63) shl 8) or octet(at + 1)
+                        checkWire(target in 12 until floor)
+                        if (end == 0) end = at + 2
+                        at = target
+                        floor = target
+                        continue
                     }
-                    checkWire(length == question[expected].toInt())
-                    suffixes[offset] = expected
+                    checkWire(length < 64 && name.length + length < 255)
+                    for (i in at..at + length) name.append(octet(i).toChar().let { if (it in 'A'..'Z') it + 32 else it })
+                    at += length + 1
                     if (length == 0) break
-                    expected++
-                    repeat(length) { checkWire(input.readByte() == question[expected++]) }
                 }
+                bytes((if (end == 0) at else end) - start)
+                return name.toString()
+            }
+            val aliases = mutableMapOf<String, String>()
+            val texts = mutableListOf<Pair<String, String>>()
+            repeat(count) {
+                val at = name()
                 val type = word()
-                // DNSLink can be delegated with an alias. Freedom does not follow one yet.
-                if (type == 5) throw Failure(Problem.UNSUPPORTED)
-                checkWire(type == 16 && word() == 1)
-                // The shortest lifetime applies to the entire TXT set, including non-links.
+                checkWire((type == 5 || type == 16) && word() == 1)
+                // The shortest lifetime applies to the entire reply, including non-links.
                 limit(input.readInt())
-                val data = DataInputStream(bytes(word()).inputStream())
+                val size = word()
+                if (type == 5) {
+                    val left = input.available()
+                    checkWire(aliases.put(at, name()) == null && left - input.available() == size)
+                    return@repeat
+                }
+                val data = DataInputStream(bytes(size).inputStream())
                 checkWire(data.available() > 0)
-                val text = buildString {
+                texts += at to buildString {
                     while (data.available() != 0) {
                         val part = ByteArray(data.readUnsignedByte())
                         data.readFully(part)
                         append(part.toString(Charsets.US_ASCII))
                     }
                 }
-                if (text.startsWith("dnslink=")) result += text
             }
+            // A recursive resolver sends the whole chain. Never ask again for an alias.
+            val chain = mutableListOf(question.dropLast(4).toByteArray().toString(Charsets.ISO_8859_1))
+            while (true) {
+                val next = aliases.remove(chain.last()) ?: break
+                checkWire(next !in chain)
+                chain += next
+                if (chain.size > 1 + MAX_ALIASES) throw Failure(Problem.UNSUPPORTED)
+            }
+            checkWire(aliases.isEmpty() && texts.all { it.first == chain.last() })
+            checkWire(status == 0 || texts.isEmpty())
+            val result = texts.map { it.second }.filter { it.startsWith("dnslink=") }
             // Only skip encoded names. Never dereference authority or additional data.
             fun DataInputStream.skipName() {
                 while (true) {
@@ -178,7 +231,7 @@ internal object HnsDnsLink {
                 val ttl = input.readInt()
                 if (type == 41) checkWire(ttl ushr 24 == 0)
                 val data = bytes(word())
-                if (count == 0 && index < authority && type == 6) {
+                if (texts.isEmpty() && index < authority && type == 6) {
                     // RFC 2308. The absence of a competing link can expire before the link.
                     checkWire(!denial && klass == 1)
                     denial = true
@@ -191,12 +244,13 @@ internal object HnsDnsLink {
                 }
             }
             checkWire(input.available() == 0)
-            if (count == 0 && !denial) throw Failure(Problem.UNCONFIRMED)
-            return Reply(result, startMs + lifetime * 1000L)
+            if (texts.isEmpty() && !denial) throw Failure(Problem.UNCONFIRMED)
+            return Reply(result, startMs + lifetime * 1000L, aliased = chain.size > 1)
         } catch (_: java.io.EOFException) {
             throw Failure(Problem.INVALID)
         }
     }
 
     const val MAX_BYTES = 8192
+    private const val MAX_ALIASES = 2
 }

@@ -1814,7 +1814,7 @@ fun BrowserScreen(
 
     // Keep a single visit in memory. A page change discards both consent decisions.
     val hnsGeneration = state.loadGeneration
-    var hnsVisit by remember(state) { mutableStateOf<Pair<Int, String>?>(null) }
+    var hnsVisit by remember(state) { mutableStateOf<Pair<Int, HnsDnsLink.Address>?>(null) }
     val foreground = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val hnsAllowed by rememberUpdatedState(
         HnsDnsLink.allowed(state.private, tor.enabled || tor.running || tor.proxy != null, externalIpfsGateway.isNotEmpty()),
@@ -1825,16 +1825,16 @@ fun BrowserScreen(
     fun hnsNotice(message: Int) {
         scope.launch { snackbarHostState.showSnackbar(Strings.get(message)) }
     }
-    hnsVisit?.let { (generation, name) ->
+    hnsVisit?.let { (generation, address) ->
         if (generation != hnsGeneration || !hnsAllowed) {
-            LaunchedEffect(generation, name) {
+            LaunchedEffect(generation, address) {
                 hnsVisit = null
                 hnsNotice(if (generation != hnsGeneration) R.string.hns_interrupted else R.string.hns_unavailable)
             }
         } else {
-            key(state, generation, name) {
+            key(state, generation, address) {
                 HnsDialog(
-                    name = name,
+                    address = address,
                     allowed = { hnsVisit != null && canLookUpHns() },
                     onDismiss = { hnsVisit = null },
                     onOpen = { uri ->
@@ -2856,11 +2856,11 @@ fun BrowserScreen(
                                 keyboard?.hide()
                                 focusManager.clearFocus()
                                 addressBarEdited = false
-                                val name = HnsDnsLink.root(text)
+                                val address = HnsDnsLink.address(text)
                                 when {
-                                    name == null -> hnsNotice(R.string.hns_bad_address)
+                                    address == null -> hnsNotice(R.string.hns_bad_address)
                                     !canLookUpHns() -> hnsNotice(R.string.hns_unavailable)
-                                    else -> hnsVisit = hnsGeneration to name
+                                    else -> hnsVisit = hnsGeneration to address
                                 }
                             }
                         }

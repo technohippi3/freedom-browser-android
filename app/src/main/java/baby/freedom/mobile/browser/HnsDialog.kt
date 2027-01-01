@@ -41,7 +41,7 @@ internal val LocalHnsCalls = staticCompositionLocalOf<Call.Factory> { HnsResolve
 /** A one-visit opt-in. This dialog never writes back to Settings. */
 @Composable
 internal fun HnsDialog(
-    name: String,
+    address: HnsDnsLink.Address,
     allowed: () -> Boolean,
     onDismiss: () -> Unit,
     onOpen: (String) -> Unit,
@@ -69,14 +69,14 @@ internal fun HnsDialog(
     }
 
     val calls = LocalHnsCalls.current
-    HnsPrompt(name, { enabled == true && allowed() }, onDismiss, onOpen, saved) { root, url, clock ->
+    HnsPrompt(address, { enabled == true && allowed() }, onDismiss, onOpen, saved) { root, url, clock ->
         HnsResolver.resolveWith(root, url, clock, calls)
     }
 }
 
 @Composable
 internal fun HnsPrompt(
-    name: String,
+    address: HnsDnsLink.Address,
     allowed: () -> Boolean,
     onDismiss: () -> Unit,
     onOpen: (String) -> Unit,
@@ -101,7 +101,7 @@ internal fun HnsPrompt(
 
     AlertDialog(
         onDismissRequest = ::dismiss,
-        title = { Text(stringResource(R.string.hns_title, name)) },
+        title = { Text(stringResource(R.string.hns_title, address.host)) },
         text = {
             if (tap != null) RestartsTapGuardInWindow(tap.guard)
             Column(
@@ -126,7 +126,7 @@ internal fun HnsPrompt(
                     problem?.let { Text(stringResource(it.messageId())) }
                 } else {
                     Text(stringResource(R.string.hns_disclosure, endpoint.host))
-                    Text(stringResource(R.string.hns_content, current.content))
+                    Text(stringResource(R.string.hns_content, current.content + address.tail))
                     tap?.let { ObscuredTapNotice(it) }
                 }
             }
@@ -148,14 +148,14 @@ internal fun HnsPrompt(
                             answer = null
                             problem = Problem.EXPIRED
                         } else {
-                            onOpen("ipfs://" + current.content)
+                            onOpen("ipfs://" + current.content + address.tail)
                         }
                     } else {
                         busy = true
                         problem = null
                         scope.launch {
                             try {
-                                answer = resolve(name, endpoint, SystemClock::elapsedRealtime)
+                                answer = resolve(address.host, endpoint, SystemClock::elapsedRealtime)
                             } catch (failure: HnsDnsLink.Failure) {
                                 problem = failure.problem
                             } catch (_: IOException) {

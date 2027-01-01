@@ -1,7 +1,9 @@
 package baby.freedom.mobile.browser
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -62,10 +64,10 @@ class PublicSuffixListTest {
         // `*.eth.limo`: each ENS gateway host is a suffix of its own, so
         // there is no registrable domain to shorten it to — the label
         // falls back to the whole host (see AddressLabelTest).
-        assertNull(PublicSuffixList.registrableDomain("vitalik.eth.limo"))
+        assertNull(PublicSuffixList.registrableDomain("member.eth.limo"))
         assertEquals(
-            "www.vitalik.eth.limo",
-            PublicSuffixList.registrableDomain("www.vitalik.eth.limo"),
+            "www.member.eth.limo",
+            PublicSuffixList.registrableDomain("www.member.eth.limo"),
         )
         assertEquals("app.herokuapp.com", PublicSuffixList.registrableDomain("app.herokuapp.com"))
         assertEquals("site.pages.dev", PublicSuffixList.registrableDomain("site.pages.dev"))
@@ -103,5 +105,11 @@ class PublicSuffixListTest {
     fun `malformed hosts have no registrable domain`() {
         assertNull(PublicSuffixList.registrableDomain(""))
         assertNull(PublicSuffixList.registrableDomain("a..b"))
+    }
+
+    @Test
+    fun icannTldsAreTheEndingsOfAllRules() {
+        for (tld in listOf("com", "uk", "io", "club", "ck", "za", "xn--p1ai", "arpa")) assertTrue(tld, PublicSuffixList.isIcannTld(tld))
+        for (name in listOf("sample", "co.uk", "github", "eth", "")) assertFalse(name, PublicSuffixList.isIcannTld(name))
     }
 }

@@ -3,7 +3,7 @@
     <string name="hns_title" translatable="false">hns://%1$s</string>
     <string name="hns_content" translatable="false">ipfs://%1$s</string>
     <string name="hns_interrupted">The page changed. Enter the Handshake address again.</string>
-    <string name="hns_bad_address">Enter hns:// followed by one Handshake name. Paths, subdomains and reserved names are unsupported.</string>
+    <string name="hns_bad_address">Enter hns:// and a Handshake name. Ordinary domain endings such as .com and reserved names are not looked up.</string>
     <string name="hns_unavailable">Handshake requires a regular tab, Tor off and the built-in IPFS node.</string>
     <string name="hns_explain">Look for an IPFS site on Handshake. The resolver sees the name and may see your IP address. System DNS and any configured proxy can see the resolver host. Changes here apply only to this visit.</string>
     <string name="hns_resolver_setting">Handshake resolver</string>

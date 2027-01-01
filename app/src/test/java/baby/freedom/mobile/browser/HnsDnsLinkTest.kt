@@ -1,5 +1,6 @@
 package baby.freedom.mobile.browser
 
+import baby.freedom.mobile.browser.HnsDnsLink.Address
 import baby.freedom.mobile.browser.HnsDnsLink.Answer
 import baby.freedom.mobile.browser.HnsDnsLink.Failure
 import baby.freedom.mobile.browser.HnsDnsLink.Problem
@@ -35,19 +36,55 @@ class HnsDnsLinkTest {
         assertFalse(HnsDnsLink.allowed(false, false, true))
     }
 
-    @Test fun explicitRootOnly() {
-        assertEquals(root, HnsDnsLink.root(" HNS://Sample/ "))
-        assertEquals("a", HnsDnsLink.root("hns://a"))
+    @Test fun explicitNamesOnly() {
+        assertEquals(Address(root), HnsDnsLink.address(" HNS://Sample/ "))
+        assertEquals(Address("a"), HnsDnsLink.address("hns://a"))
+        assertEquals(Address("a.b-c.sample"), HnsDnsLink.address("hns://A.b-c.Sample"))
+        assertEquals(Address("2026"), HnsDnsLink.address("hns://2026"))
         assertFalse(HnsDnsLink.claims("sample"))
         assertFalse(HnsDnsLink.claims("https://example.org/hns://sample"))
         assertFalse(HnsDnsLink.claims("hns: what is handshake"))
         for (typed in listOf("hns:", " HNS:sample", "hns: ", "hns: //sample")) assertTrue(HnsDnsLink.claims(typed))
-        for (bad in listOf("", "a.b", "a:b", "a/path", "a?b", "a%2eb", "a@b", "a#b", "a\\b",
-            "a\nb", "a b", "a\u0000b", "é", "-a", "a-", "a".repeat(64),
-            "localhost", "Onion", "example", "eth/", "ipfs")) {
-            assertTrue(HnsDnsLink.claims("hns://$bad"))
-            assertNull(HnsDnsLink.root("hns://$bad"))
+        for (bad in listOf("", "/path", "a:b", "a:443/", "a%2eb", "u@a", "a\\b", "a\nb", "a b", "a\u0000b", "é", "a.é",
+            "\u212A", "-a", "a-", "a.", ".a", "a..b", "a.-b", "a_b", "a".repeat(64), "192.0.2.1", "1.2/x", "[::1]",
+            "localhost", "Onion", "example", "eth/", "ipfs", "router.lan", "name.eth", "site.onion")) {
+            assertTrue(bad, HnsDnsLink.claims("hns://$bad"))
+            assertNull(bad, HnsDnsLink.address("hns://$bad"))
         }
+    }
+
+    @Test fun ordinaryDomainsAreNeverLookedUp() {
+        for (bad in listOf("com", "site.com", "a.co.uk", "shop.club/x", "a.za", "www.ck", "xn--p1ai", "a.xn--p1ai", "github.io")) {
+            assertNull(bad, HnsDnsLink.address("hns://$bad"))
+        }
+        // An ordinary ending further left says nothing about the name.
+        assertEquals(Address("com.sample"), HnsDnsLink.address("hns://com.sample"))
+    }
+
+    @Test fun theNameMustFitTheQuestion() {
+        val longest = (List(3) { "a".repeat(60) } + "b".repeat(61)).joinToString(".")
+        assertEquals(244, longest.length)
+        assertEquals(longest, HnsDnsLink.address("hns://$longest")?.host)
+        // Header, then `_dnslink.` and the name in 255 bytes, type and class.
+        assertEquals(12 + 255 + 4, HnsDnsLink.query("_dnslink.$longest").size)
+        assertNull(HnsDnsLink.address("hns://b$longest"))
+    }
+
+    @Test fun pathsQueriesAndFragmentsAreCarriedOver() {
+        fun tail(typed: String) = HnsDnsLink.address("hns://a.sample$typed")?.tail
+        for (kept in listOf("/docs", "/docs/?page=2#top", "/a%2Fb", "/a%252e%252e/b", "//x", "/x?../y", "/#/../route")) {
+            assertEquals(kept, tail(kept))
+        }
+        assertEquals("", tail(""))
+        assertEquals("", tail("/"))
+        assertEquals("/?page=2", tail("?page=2"))
+        assertEquals("/#top", tail("#top"))
+        assertEquals("/%C3%BCber%20uns/%F0%9F%A6%8A?q=%E2%80%AE", tail("/über uns/\uD83E\uDD8A?q=\u202E"))
+        for (bad in listOf("/..", "/../x", "/a/./b", "/%2e%2E/x", "/a%2f..%5cb", "/a\\b")) assertNull(bad, tail(bad))
+        assertEquals(
+            "ipfs://$raw/docs?page=2",
+            VirtualOrigin.displayUrlFor(VirtualOrigin.toVirtualUrl("ipfs://$raw" + tail("/docs?page=2"))!!),
+        )
     }
 
     @Test fun resolverIsExplicitHttpsOnly() {
@@ -166,6 +203,19 @@ class HnsDnsLinkTest {
         }
     }
 
+    @Test fun theOlderSpellingIsTheSameContentId() {
+        val older = Answer("dnslink=/ipfs/QmYoQ3LNQWVAALd4H5tyZf79nNQsCo7xbJEiCiqhMTGfrr", 5000)
+        val id = "bafybeie3n33sjqumuhn2l3vecje2f4batrn3x6qtvdtj7wdh7x4xfk6adm"
+        assertEquals(id, resolve(listOf(older)).content)
+        assertEquals(id, resolve(listOf(older), listOf(Answer("dnslink=/ipfs/$id", 5000))).content)
+        failAs(Problem.CONFLICT) { resolve(listOf(older), listOf(first)) }
+        // Another digest length, another hash, and a letter that base58 leaves out.
+        for (bad in listOf("Qmr2iQqAA7HCu7C94W89jxJNatfMr7sAfPimA3hcnDnd78", "PTW2KAGRxwF5Pcbwp9k47maeSrSSU4QgX6Rg1UVt2y4prE",
+            "QmYoQ3LNQWVAALd4H5tyZf79nNQsCo7xbJEiCiqhMTGf0r")) {
+            failAs(Problem.UNSUPPORTED) { resolve(listOf(Answer("dnslink=/ipfs/$bad", 5000))) }
+        }
+    }
+
     private fun reply(flags: Int = 0x81a0, present: Boolean = true, type: Int = 16, ptr: Int = 0xc00c): ByteArray {
         val out = ByteArrayOutputStream()
         with(DataOutputStream(out)) {
@@ -257,8 +307,100 @@ class HnsDnsLinkTest {
         failAs(Problem.UNCONFIRMED) { HnsDnsLink.parse(owner, reply(flags = 0x8180), 0, 0) }
         failAs(Problem.UNAVAILABLE) { HnsDnsLink.parse(owner, reply(flags = 0x8182), 0, 0) }
         failAs(Problem.REFUSED) { HnsDnsLink.parse(owner, reply(flags = 0x8185), 0, 0) }
-        // An alias is a valid way to publish a link. It is not supported yet.
-        failAs(Problem.UNSUPPORTED) { HnsDnsLink.parse(owner, reply(type = 5), 0, 0) }
+    }
+
+    private fun wire(name: String) = ByteArrayOutputStream().apply {
+        name.split('.').forEach {
+            write(it.length)
+            write(it.toByteArray(Charsets.ISO_8859_1))
+        }
+        write(0)
+    }.toByteArray()
+
+    private class Record(val owner: ByteArray, val type: Int, val ttl: Int, val data: ByteArray)
+
+    private fun alias(from: String, to: String, ttl: Int = 90) = Record(wire(from), 5, ttl, wire(to))
+    private fun text(at: String, value: String = announcement, ttl: Int = 90) =
+        Record(wire(at), 16, ttl, byteArrayOf(value.length.toByte()) + value.toByteArray())
+    private fun soa(at: String, ttl: Int = 90) = Record(wire(at), 6, ttl, wire("ns") + wire("mail") + ByteArray(16) + byteArrayOf(0, 0, 0, ttl.toByte()))
+
+    private fun message(answers: List<Record>, authority: List<Record> = emptyList(), status: Int = 0): ByteArray {
+        val out = ByteArrayOutputStream()
+        with(DataOutputStream(out)) {
+            writeShort(0)
+            writeShort(0x81a0 or status)
+            for (n in listOf(1, answers.size, authority.size, 0)) writeShort(n)
+            write(HnsDnsLink.query(owner).drop(12).toByteArray())
+            for (record in answers + authority) {
+                write(record.owner)
+                writeShort(record.type)
+                writeShort(1)
+                writeInt(record.ttl)
+                writeShort(record.data.size)
+                write(record.data)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun read(answers: List<Record>, authority: List<Record> = emptyList(), status: Int = 0) =
+        HnsDnsLink.parse(owner, message(answers, authority, status), 0, 0)
+
+    @Test fun anAliasIsFollowedInsideOneReply() {
+        val one = read(listOf(alias(owner, "_dnslink.host.example"), text("_dnslink.host.example")))
+        assertEquals(Reply(listOf(announcement), 90_000, aliased = true), one)
+        // In any order, and DNS compares names without case.
+        val two = listOf(text("c.example", ttl = 80), alias("B.Example", "c.EXAMPLE", ttl = 20), alias(owner.uppercase(), "b.example"))
+        for (records in listOf(two, two.reversed())) assertEquals(Reply(listOf(announcement), 20_000, aliased = true), read(records))
+        failAs(Problem.UNSUPPORTED) {
+            read(listOf(alias(owner, "b"), alias("b", "c"), alias("c", "d"), text("d")))
+        }
+    }
+
+    @Test fun anAliasCanBePointedToFromTheAnswer() {
+        // `_dnslink.sample CNAME b.<.sample>`, and the TXT record's owner points into that alias.
+        val question = HnsDnsLink.query(owner).size
+        val target = byteArrayOf(1, 'b'.code.toByte(), 0xc0.toByte(), (12 + 9).toByte())
+        val start = byteArrayOf(0xc0.toByte(), 12)
+        val records = listOf(Record(start, 5, 90, target), Record(byteArrayOf(0xc0.toByte(), (question + 12).toByte()), 16, 90, text(owner).data))
+        assertEquals(listOf(announcement), read(records).links)
+        // Forward, onto itself, and one byte short or long.
+        for (bad in listOf(
+            listOf(Record(start, 5, 90, byteArrayOf(0xc0.toByte(), (question + 20).toByte()))),
+            listOf(Record(start, 5, 90, byteArrayOf(0xc0.toByte(), (question + 12).toByte()))),
+            listOf(Record(start, 5, 90, target + 0)),
+            listOf(Record(start, 5, 90, target.copyOf(3))),
+        )) failAs(Problem.INVALID) { read(bad, listOf(soa("sample"))) }
+    }
+
+    @Test fun anAliasThatLeadsNowhereIsNoLink() {
+        val away = alias(owner, "b.example")
+        val none = Reply(emptyList(), 30_000, aliased = true)
+        assertEquals(none, read(listOf(away), listOf(soa("example", ttl = 30))))
+        assertEquals(none, read(listOf(away), listOf(soa("example", ttl = 30)), status = 3))
+        failAs(Problem.UNCONFIRMED) { read(listOf(away)) }
+        for (bad in listOf(
+            listOf(away, text("b.example"), text("other.example")),
+            listOf(away, text(owner)),
+            listOf(away, alias(owner, "c.example"), text("b.example")),
+            listOf(away, alias("unrelated", "b.example"), text("b.example")),
+            listOf(text("b.example")),
+            listOf(alias(owner, owner)),
+            listOf(away, alias("b.example", owner)),
+            listOf(away, alias("b.example", "b.example")),
+        )) failAs(Problem.INVALID) { read(bad, listOf(soa("example"))) }
+        failAs(Problem.INVALID) { read(listOf(away, text("b.example")), status = 3) }
+        failAs(Problem.EXPIRED) { read(listOf(alias(owner, "b.example", ttl = 0), text("b.example"))) }
+    }
+
+    @Test fun anAliasOfTheNameItselfIsNoDnsLink() {
+        fun visit(prefix: Reply, apex: Reply) = runBlocking {
+            HnsDnsLink.resolve(root, { 1 }) { if (it == owner) prefix else apex }
+        }
+        val own = Reply(listOf(announcement), 5000, aliased = true)
+        val hosting = Reply(listOf("dnslink=/ipfs/$dag"), 5000, aliased = true)
+        assertEquals(raw, visit(own, hosting).content)
+        failAs(Problem.MISSING) { visit(Reply(emptyList(), 5000), hosting) }
     }
 
     @Test fun checkedPointersAndLifetimeCap() {

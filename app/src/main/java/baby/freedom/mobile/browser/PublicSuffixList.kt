@@ -69,6 +69,20 @@ object PublicSuffixList {
         }
 
     /**
+     * The top-level domains of the ordinary DNS: the last label of every
+     * rule, since the list has none outside it. Some have no rule of
+     * their own (only `*.ck`, or `co.za`).
+     */
+    private val icannTlds: Set<String> by lazy { rules.mapTo(HashSet()) { it.substringAfterLast('.') } }
+
+    /**
+     * Whether [tld] (lowercase, without dots) is taken by the ordinary
+     * DNS, so that another name system must not answer for it. Every
+     * name is, when the list could not be read.
+     */
+    fun isIcannTld(tld: String): Boolean = icannTlds.isEmpty() || tld in icannTlds
+
+    /**
      * The registrable domain of [host] — its public suffix plus one
      * label — or `null` when there isn't one: [host] *is* a public
      * suffix (`github.io`, `co.uk`), it has no label to spare, or the

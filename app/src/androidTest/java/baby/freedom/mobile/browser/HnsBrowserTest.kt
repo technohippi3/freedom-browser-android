@@ -269,7 +269,34 @@ class HnsBrowserTest {
     @Test fun savedResolverCanBeOverriddenForOneVisit() =
         visit(disableAtConfirmation = false, overrideSaved = true)
 
-    private fun visit(disableAtConfirmation: Boolean, overrideSaved: Boolean = false) {
+    // Generated with dnspython: `_dnslink.docs.hnsdemo` is an alias of `_dnslink.site.hnsdemo`.
+    @Test fun anAliasAndAPathReachAVisibleIpfsPage() = visit(
+        disableAtConfirmation = false,
+        name = "docs.hnsdemo",
+        path = "/guide/?page=2",
+        fragment = "#part",
+        replies = listOf(
+            "AACBoAABAAIAAAAACF9kbnNsaW5rBGRvY3MHaG5zZGVtbwAAEAABwAwABQABAAAAWgAQCF9kbnNsaW5rBHNpdGXAGsAz" +
+                "ABAAAQAAAFoASklkbnNsaW5rPS9pcGZzL2JhZmtyZWlmaGFuYWZqeHJlYjI3eWloaHVleGZudGJic3QyeGRrdmEzeWM2" +
+                "YWkzN3BtZnFheXByZWI0",
+            "AACBoAABAAAAAQAABGRvY3MHaG5zZGVtbwAAEAABwBEABgABAAAAPAAgAm5zwBEEbWFpbMARAAAAAQAAAHgAAAA8AAAO" +
+                "EAAAADw=",
+        ),
+    )
+
+    private fun visit(
+        disableAtConfirmation: Boolean,
+        overrideSaved: Boolean = false,
+        name: String = "hnsdemo",
+        path: String = "",
+        fragment: String = "",
+        replies: List<String> = listOf(
+            "AACBoAABAAEAAAAACF9kbnNsaW5rB2huc2RlbW8AABAAAcAMABAAAQAAAFoASklkbnNsaW5rPS9pcGZz" +
+                "L2JhZmtyZWlmaGFuYWZqeHJlYjI3eWloaHVleGZudGJic3QyeGRrdmEzeWM2YWkzN3BtZnFheXByZWI0",
+            "AACBoAABAAAAAQAAB2huc2RlbW8AABAAAcAMAAYAAQAAADwAIAJuc8AMBG1haWzADAAAAAEAAAB4AAAA" +
+                "PAAADhAAAAA8",
+        ),
+    ) {
         val loopback = InetAddress.getByName("127.0.0.1")
         val cert = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
         val tls = HandshakeCertificates.Builder().heldCertificate(cert).build()
@@ -279,15 +306,11 @@ class HnsBrowserTest {
             .proxy(java.net.Proxy.NO_PROXY)
             .build()
         val cid = "bafkreifhanafjxreb27yihhuexfntbbst2xdkva3yc6ai37pmfqaypreb4"
-        val uri = "ipfs://$cid"
+        val uri = "ipfs://$cid$path$fragment"
+        // The address bar leaves out the fragment of any IPFS page.
+        val shown = "ipfs://$cid$path"
         val html = """<!doctype html><html><head><meta charset="utf-8"><title>Freedom offline HNS visit</title></head><body><main><h1>Handshake page loaded</h1><p>Private DNSLink fixture 7321</p></main></body></html>""" + "\n"
         assertEquals("a7034054de240ebf841cf425cad984329eae35541bc0bc046fef61600c3e240f", html.encodeUtf8().sha256().hex())
-        val replies = listOf(
-            "AACBoAABAAEAAAAACF9kbnNsaW5rB2huc2RlbW8AABAAAcAMABAAAQAAAFoASklkbnNsaW5rPS9pcGZz" +
-                "L2JhZmtyZWlmaGFuYWZqeHJlYjI3eWloaHVleGZudGJic3QyeGRrdmEzeWM2YWkzN3BtZnFheXByZWI0",
-            "AACBoAABAAAAAQAAB2huc2RlbW8AABAAAcAMAAYAAQAAADwAIAJuc8AMBG1haWzADAAAAAEAAAB4AAAA" +
-                "PAAADhAAAAA8",
-        )
         val methods = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val unexpected = AtomicBoolean(false)
         MockWebServer().use { doh ->
@@ -301,7 +324,9 @@ class HnsBrowserTest {
                 gateway.dispatcher = object : Dispatcher() {
                     override fun dispatch(request: RecordedRequest): MockResponse {
                         val method = request.method.orEmpty()
-                        if (request.path?.trimEnd('/') != "/ipfs/$cid" || method !in setOf("HEAD", "GET")) {
+                        // The app first asks whether the content is there at all, then for the page.
+                        val expected = "/ipfs/$cid" + if (method == "HEAD") "" else path
+                        if (request.path?.trimEnd('/') != expected || method !in setOf("HEAD", "GET")) {
                             if (request.path?.endsWith("/favicon.ico") != true) unexpected.set(true)
                             return MockResponse().setResponseCode(404)
                         }
@@ -328,7 +353,7 @@ class HnsBrowserTest {
                         else -> ""
                     }
                     runBlocking { assertTrue(settings.setHnsResolverUrl(saved)) }
-                    enter(value = "hns://hnsdemo")
+                    enter(value = "hns://$name$path$fragment")
                     expect(R.string.hns_lookup)
                     val field = ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog()))
                     if (saved.isNotEmpty()) field.assert(hasText(saved))
@@ -339,9 +364,9 @@ class HnsBrowserTest {
                     // A previous visit can show the same URI in Recent pages behind the dialog.
                     val confirmation = hasText(uri) and hasAnyAncestor(isDialog())
                     ui.waitUntil(15_000L) { ui.onAllNodes(confirmation).fetchSemanticsNodes().size == 1 }
-                    for (name in listOf("_dnslink.hnsdemo", "hnsdemo")) {
+                    for (owner in listOf("_dnslink.$name", name)) {
                         val request = requireNotNull(doh.takeRequest(1, TimeUnit.SECONDS))
-                        val parameter = HnsDnsLink.query(name).toByteString().base64Url().trimEnd('=')
+                        val parameter = HnsDnsLink.query(owner).toByteString().base64Url().trimEnd('=')
                         assertEquals("GET", request.method)
                         assertEquals("/dns-query?dns=$parameter", request.path)
                         assertEquals("application/dns-message", request.getHeader("Accept"))
@@ -368,13 +393,13 @@ class HnsBrowserTest {
                     ui.waitUntil(20_000L) {
                         ui.runOnUiThread {
                             val tab = session.tabs.active
-                            tab.url.trimEnd('/') == uri && tab.title == "Freedom offline HNS visit"
+                            tab.url.trimEnd('/') == shown && tab.title == "Freedom offline HNS visit"
                         }
                     }
                     ui.runOnIdle {
                         assertTrue(starts >= 1)
                         val web = ui.activity.window.decorView.allViews.filterIsInstance<WebView>().single {
-                            it.isShown && it.url?.trimEnd('/') == origin
+                            it.isShown && it.url?.trimEnd('/') == origin + path + fragment
                         }
                         assertTrue(web.getGlobalVisibleRect(android.graphics.Rect()))
                         web.postVisualStateCallback(1L, object : WebView.VisualStateCallback() {
@@ -384,8 +409,8 @@ class HnsBrowserTest {
                     ui.waitUntil(10_000L) { painted.get() }
                     ui.runOnIdle {
                         val tab = session.tabs.active
-                        assertEquals(uri, tab.url.trimEnd('/'))
-                        assertEquals(uri, tab.addressBarText.trimEnd('/'))
+                        assertEquals(shown, tab.url.trimEnd('/'))
+                        assertEquals(shown, tab.addressBarText.trimEnd('/'))
                         tab.find.show()
                         requireNotNull(session.tabs.find)(tab, FindAction.Search("Private DNSLink fixture 7321"))
                     }

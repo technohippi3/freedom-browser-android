@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.core.view.allViews
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import baby.freedom.mobile.R
+import baby.freedom.mobile.data.SitePermissionStore
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
@@ -23,6 +24,8 @@ import java.net.Proxy
 import java.net.Socket
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -411,6 +414,68 @@ class HnsSitesBrowserTest : HnsBrowser() {
         openAgain("hns://sample48/?older")
         confirm(known = true)
         assertEquals("nothing", page("?older").getString("kept"))
+    }
+
+    @Test fun onlyAWebsiteThisDeviceCheckedMayAskForAPermission() {
+        val first = HeldCertificate.Builder().build()
+        keys = listOf(digest(first))
+        val ask = "navigator.geolocation.getCurrentPosition(() => document.title = 'asked ok', e => document.title = 'asked ' + e.code)"
+        val refuse = label(R.string.library_permission_prompt_dont_allow)
+        start("hns://sample48/", first)
+        page()
+        // A resolver's word: refused, and the user isn't asked.
+        run(ask)
+        expectTitle("asked 1")
+        ui.onNodeWithText(refuse).assertDoesNotExist()
+        HnsNode.ask = { answer(it) }
+        HnsNode.available = true
+        openAgain("hns://sample48/?node")
+        page("?node")
+        run(ask)
+        ui.waitUntil(10_000L) { ui.onAllNodesWithText(refuse).fetchSemanticsNodes().size == 1 }
+        // The prompt takes no tap in its first moments.
+        ui.waitUntil(10_000L) { SemanticsProperties.Disabled !in ui.onNodeWithText(refuse).fetchSemanticsNode().config }
+        ui.onNodeWithText(refuse).performTouchInput { click() }
+        expectTitle("asked 1")
+
+        // What was allowed, to the site or to a frame on it, is not for a resolver's word, and ends with the key.
+        val store = SitePermissionStore.get(ui.activity)
+        val location = SitePermission.LOCATION.key
+        val frame = "https://frame.example"
+        val allow = PermissionDecision.ALLOW.stored
+        val thisRun = SitePermissionBroker.get(ui.activity).session
+        val sample = PermissionScope("https://sample48")
+        fun left() = runBlocking { store.all.first() }.filter { "https://sample48" in listOf(it.origin, it.top) || it.origin == frame }
+        try {
+            runBlocking {
+                store.set("https://sample48", location, allow)
+                store.set(frame, location, allow, top = "https://sample48")
+                store.set(frame, location, allow)
+            }
+            thisRun.record(sample, SitePermission.CAMERA, PermissionDecision.ALLOW, remembered = false)
+            assertEquals(sample, permissionScopeFor("https://sample48/", "https://sample48"))
+            HnsNode.available = false
+            openAgain("hns://sample48/?resolver")
+            confirm(known = true)
+            page("?resolver")
+            assertEquals(null, permissionScopeFor("https://sample48/", "https://sample48"))
+            run(ask)
+            expectTitle("asked 1")
+            HnsNode.available = true
+            openAgain("hns://sample48/?same")
+            page("?same")
+            assertEquals(3, left().size)
+            runCatching { site.shutdown() }
+            val second = HeldCertificate.Builder().build()
+            serve(second)
+            keys = listOf(digest(second))
+            openAgain("hns://sample48/?second")
+            page("?second")
+            assertEquals(listOf(frame), left().map { it.top })
+            assertEquals(null, thisRun.decisionFor(sample, SitePermission.CAMERA))
+        } finally {
+            runBlocking { store.remove(frame, location) }
+        }
     }
 
     @Test fun withTheBetaOffNoNameIsConfirmed() {

@@ -96,14 +96,7 @@ class SitePermissionStore internal constructor(
                 },
         )
     }.map { prefs ->
-        prefs.asMap().mapNotNull { (k, v) ->
-            val name = k.name
-            if (!name.startsWith(PREFIX)) return@mapNotNull null
-            val parts = name.removePrefix(PREFIX).split('|')
-            if (parts.size !in 2..3 || parts.any { it.isEmpty() }) return@mapNotNull null
-            val decision = v as? String ?: return@mapNotNull null
-            Record(parts[0], parts[1], decision, top = parts.getOrElse(2) { parts[0] })
-        }.sortedWith(compareBy({ it.top }, { it.origin != it.top }, { it.origin }, { it.permission }))
+        prefs.asMap().mapNotNull { (k, v) -> recordOf(k.name, v) }.sortedWith(compareBy({ it.top }, { it.origin != it.top }, { it.origin }, { it.permission }))
     }
 
     /**
@@ -122,6 +115,13 @@ class SitePermissionStore internal constructor(
     suspend fun remove(origin: String, permission: String, top: String = origin): Boolean =
         write { it.remove(keyOf(origin, permission, top)) }
 
+    /** Forget every decision [origin] asked for or that was made on it; `false` if the store couldn't be read or written. */
+    suspend fun removeAllFor(origin: String): Boolean = write { prefs ->
+        for ((key, value) in prefs.asMap()) {
+            if (recordOf(key.name, value)?.let { origin == it.origin || origin == it.top } == true) prefs.remove(key)
+        }
+    }
+
     private suspend fun write(
         change: (MutablePreferences) -> Unit,
     ): Boolean = try {
@@ -137,6 +137,14 @@ class SitePermissionStore internal constructor(
 
     companion object {
         private const val PREFIX = "perm:"
+
+        private fun recordOf(key: String, value: Any): Record? {
+            if (!key.startsWith(PREFIX)) return null
+            val parts = key.removePrefix(PREFIX).split('|')
+            if (parts.size !in 2..3 || parts.any { it.isEmpty() }) return null
+            val decision = value as? String ?: return null
+            return Record(parts[0], parts[1], decision, top = parts.getOrElse(2) { parts[0] })
+        }
 
         /**
          * The preferences key for [origin]'s decision about [permission]

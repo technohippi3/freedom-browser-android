@@ -215,7 +215,8 @@ Filter list data is © the list authors: the EasyList family dual-licensed GPLv3
 - **IPFS and IPNS**: a DNSLink record (`dnslink=/ipfs/<cid>` or `/ipns/<key>`, TXT at `_dnslink.<name>` or `<name>`) opens from the embedded node on the origin of that content or key, after *Open on IPFS*. A domain name behind `/ipns/` is refused, as a second lookup that nobody confirmed.
 - **Websites** (`HnsSites.kt`, `HnsProxy.kt`): a name without a DNSLink can have an address (A or AAAA) and the SHA-256 of its certificate's public key (TLSA `3 1 1` at `_443._tcp.<name>`, DANE-EE). The prompt shows both. After *Open website* the WebView loads `https://<name>/`, shown as `hns://<name>/`, with the proxy override sending that top-level name to a loopback proxy, which connects to the confirmed host's public address on port 443 and refuses the rest. `onReceivedSslError` proceeds for that host and that key, and for nothing else. HTTPS only.
 - **Closing**: another key, a lookup that no longer gives a confirmed one, Tor, the Beta switch or the last tab that showed it closes a website. From then on the interceptor and the proxy refuse it, so its name doesn't go to system DNS. (WebRTC server names are the exception, as for `.onion` above, and with Tor on the override is Tor's alone.) Opening a name with a key it didn't have before first deletes what was stored under it. (WebView can't list a site's cookies, so one that was set for a deeper path than `/` stays.)
-- **Not there**: wallets, passkeys, client certificates, site permissions, downloads and private tabs.
+- **Permissions**: a website whose records the node on this device checked can ask for the camera, the microphone, the location and the rest, as any https site can. One that only a resolver vouches for gets none of it. A key the site didn't have before also ends what it, or a frame on it, was allowed.
+- **Not there**: wallets, passkeys, client certificates, downloads and private tabs.
 
 ## Passkeys
 

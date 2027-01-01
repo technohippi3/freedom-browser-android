@@ -221,7 +221,7 @@ fun permissionOriginKey(raw: String?): String? {
  * gateway's own origin ([sitePermissionOriginKey]).
  */
 fun documentPermissionOrigin(url: String?): String? =
-    documentOrigin(url)?.takeUnless(::holdsNoGrants)
+    documentOrigin(url)?.takeUnless(::holdsNoSitePermission)
 
 /**
  * The origin of a top-level document at [url] as its storage is keyed:
@@ -251,7 +251,7 @@ fun documentOrigin(url: String?): String? {
  * holds its permissions on its own per-root virtual origin instead.
  */
 fun sitePermissionOriginKey(raw: String?): String? =
-    permissionOriginKey(raw)?.takeUnless(::holdsNoGrants)
+    permissionOriginKey(raw)?.takeUnless(::holdsNoSitePermission)
 
 /**
  * Who a site-permission decision is about (#363): the [origin] that asks
@@ -283,18 +283,19 @@ data class PermissionScope(val origin: String, val top: String = origin) {
  */
 fun permissionScopeFor(requesting: String?, page: String?): PermissionScope? {
     val origin = sitePermissionOriginKey(requesting) ?: return null
-    val top = page?.takeUnless(::holdsNoGrants) ?: return null
+    val top = page?.takeUnless(::holdsNoSitePermission) ?: return null
     return PermissionScope(origin, top)
 }
 
 /**
  * How an origin key reads to the user: `bzz://<ref>` / `ipfs://<cid>` /
- * `name.eth` for virtual dweb origins (the same form the address bar
- * shows), the bare host for https, and the full origin for plain http
+ * `name.eth` for virtual dweb origins and `hns://name` for a Handshake
+ * website (the same form the address bar shows), the bare host for https, and the full origin for plain http
  * so an insecure site is never mistaken for its https twin.
  */
 fun permissionOriginDisplay(originKey: String): String {
     VirtualOrigin.displayUrlFor(originKey)?.let { return it }
+    HnsSites.displayUrlFor(originKey)?.let { return it }
     return originKey.removePrefix("https://")
 }
 

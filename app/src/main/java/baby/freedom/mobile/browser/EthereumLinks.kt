@@ -78,13 +78,14 @@ internal fun addressBarEthereumLink(input: String, source: SubmitSource, private
 
 /**
  * The site a payment link from [pageUrl] is opened in the name of: its
- * [sitePermissionOriginKey], so null for a content gateway's own origin on
+ * [permissionOriginKey], but null for a content gateway's own origin on
  * the device (#457) as well as for a page with no web origin. Every Swarm
  * or IPFS root loaded as `http://127.0.0.1:1633/bzz/<ref>/` shares that
  * origin, which holds no provider and no site permission, so it isn't
- * named as asking for a payment either.
+ * named as asking for a payment either. Nor is a Handshake website, which
+ * has no wallet even where it can ask for permissions ([holdsNoGrants]).
  */
-internal fun paymentLinkAsker(pageUrl: String?): String? = sitePermissionOriginKey(pageUrl)
+internal fun paymentLinkAsker(pageUrl: String?): String? = permissionOriginKey(pageUrl)?.takeUnless(::holdsNoGrants)
 
 /**
  * Where the `ethereum:` link [url] goes (#317), for a tab that is

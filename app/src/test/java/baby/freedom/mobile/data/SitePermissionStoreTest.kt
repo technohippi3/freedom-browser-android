@@ -68,6 +68,7 @@ class SitePermissionStoreTest {
         val store = SitePermissionStore(BrokenStore(IOException("disk full"), failReads = false))
         assertFalse(store.set("https://a.example", "camera", "allow"))
         assertFalse(store.remove("https://a.example", "camera"))
+        assertFalse(store.removeAllFor("https://a.example"))
     }
 
     @Test
@@ -81,6 +82,21 @@ class SitePermissionStoreTest {
         )
         assertTrue(store.remove("https://a.example", "camera"))
         assertEquals(mapOf("microphone" to "deny"), store.decisionsFor("https://a.example"))
+    }
+
+    @Test
+    fun aSiteIsForgottenWithItsFramesAndNoOther() = runBlocking {
+        val store = SitePermissionStore(MemoryStore())
+        val (a, b) = listOf("https://a.example", "https://b.example")
+        store.set(a, "camera", "allow")
+        store.set(a, "microphone", "deny")
+        store.set(a, "camera", "allow", top = b)
+        store.set(b, "camera", "allow", top = a)
+        store.set(b, "camera", "allow")
+        store.set("https://a.example.org", "camera", "allow")
+        assertTrue(store.removeAllFor(a))
+        assertEquals(listOf("https://a.example.org", b), store.all.first().map { it.origin })
+        assertEquals(mapOf("camera" to "allow"), store.decisionsFor(b))
     }
 
     /** Reads fail until [healed]; then it behaves like [MemoryStore]. */

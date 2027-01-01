@@ -140,6 +140,20 @@ class HnsSitesTest {
             assertTrue(Passkeys.withheld("$origin/"))
             assertTrue(Passkeys.withheld("blob:$origin/5f0c"))
         }
+        // With the node's word it is a site like others while it is open, though still without a wallet.
+        assertTrue(open(resolver = null))
+        assertEquals("https://sample", documentPermissionOrigin("https://sample/a"))
+        assertEquals("https://sample", sitePermissionOriginKey("https://sample"))
+        assertEquals(PermissionScope("https://sample"), permissionScopeFor("https://sample/", "https://sample"))
+        assertEquals(PermissionScope("https://example.com", "https://sample"), permissionScopeFor("https://example.com", "https://sample"))
+        assertEquals("hns://sample", permissionOriginDisplay("https://sample"))
+        assertNull(providerOriginKey("https://sample/"))
+        assertNull(paymentLinkAsker("https://sample/"))
+        assertTrue(Passkeys.withheld("https://sample/"))
+        for (other in listOf("https://www.sample", "http://sample", "https://sample:8443")) assertNull(other, documentPermissionOrigin("$other/"))
+        HnsSites.closeAll()
+        assertNull(documentPermissionOrigin("https://sample/"))
+        assertNull(permissionScopeFor("https://example.com", "https://sample"))
         assertEquals("https://example.com", providerOriginKey("https://example.com/"))
         assertFalse(Passkeys.withheld("https://example.com/"))
     }

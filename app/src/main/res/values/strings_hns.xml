@@ -10,7 +10,7 @@
     <string name="hns_node_explain">Look for a site on Handshake. A light node on this device finds the name and checks the answer. Its peers can see the last part of the name. The name\'s own servers get the whole question, unencrypted, so your network can read it too. Peers and servers see your IP address. The first lookup takes a few seconds longer.</string>
     <string name="hns_ask_resolver">Ask a resolver for this visit</string>
     <string name="hns_node_disclosure">Checked on this device against the Handshake chain. Opening it may share the address and your IP address with routing services, HTTP providers and IPFS peers.</string>
-    <string name="hns_node_site_disclosure">Checked on this device against the Handshake chain. The site sees your IP address. Wallets, passkeys, site permissions and downloads stay off there.</string>
+    <string name="hns_node_site_disclosure">Checked on this device against the Handshake chain. The site sees your IP address. Wallets, passkeys and downloads stay off there.</string>
     <string name="hns_node_outage">The lookup got no usable answer. This device may be offline, or the name\'s own servers may be down.</string>
     <string name="hns_node_unsigned">This answer is not signed (DNSSEC), so it can\'t be checked.</string>
     <string name="hns_node_missing">The name has neither an IPFS link nor a website with a key (TLSA).</string>

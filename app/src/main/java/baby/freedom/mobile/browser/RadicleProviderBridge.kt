@@ -546,13 +546,20 @@ internal fun isLoopbackGatewayOrigin(originKey: String): Boolean {
 }
 
 /**
- * Whether [originKey] (a [permissionOriginKey]) holds no provider and no
- * site permission: a content gateway's own origin
- * ([isLoopbackGatewayOrigin]), or a Handshake website's ([HnsSites]), for
- * whose name there is only a resolver's word.
+ * Whether [originKey] (a [permissionOriginKey]) holds no provider: a
+ * content gateway's own origin ([isLoopbackGatewayOrigin]), or a Handshake
+ * website's ([HnsSites]).
  */
 internal fun holdsNoGrants(originKey: String): Boolean =
     isLoopbackGatewayOrigin(originKey) || HnsSites.isSite(originKey)
+
+/**
+ * Whether [originKey] holds no site permission either. A Handshake website
+ * can, while it is open and this device checked its records
+ * ([HnsSites.isChecked]): a resolver could name any server as the site.
+ */
+internal fun holdsNoSitePermission(originKey: String): Boolean =
+    holdsNoGrants(originKey) && !HnsSites.isChecked(originKey)
 
 /**
  * The port of [originKey] (a [permissionOriginKey]) if it's `http://` on

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -202,7 +203,7 @@ class SitePermissionBroker private constructor(
     private val androidDialogLock = Mutex()
 
     /** A request in flight, from arrival until it's granted or denied. */
-    private class Pending(val tabId: Long, val token: Any) {
+    private class Pending(val tabId: Long, val token: Any, val scope: PermissionScope) {
         val withdrawn = MutableStateFlow(false)
         var prompt: PermissionPrompt? = null
     }
@@ -663,6 +664,25 @@ class SitePermissionBroker private constructor(
         }
     }
 
+    /**
+     * Forget all that [origin], or a frame on it, asked for or was told,
+     * as another site now has its name ([HnsSites]). `false` if the store
+     * may still hold some of it. Main thread.
+     */
+    suspend fun revokeAllFor(origin: String): Boolean {
+        fun concerns(scope: PermissionScope) = origin == scope.origin || origin == scope.top
+        for (p in pending.toList()) if (concerns(p.scope)) withdraw(p.tabId) { it === p }
+        val known = entries.first().filter { concerns(it.scope) }
+        if (!store.removeAllFor(origin)) return false
+        storedPopupAllows = storedPopupAllows - origin
+        // This run's own, and what open documents still hold.
+        for (entry in known) {
+            session.revoke(entry.scope, entry.permission)
+            noteRemoved(entry, private = false)
+        }
+        return true
+    }
+
     // ---------------------------------------------------------------
     // The flow
     // ---------------------------------------------------------------
@@ -676,7 +696,7 @@ class SitePermissionBroker private constructor(
         deny: () -> Unit,
     ) {
         val doc = documents[tab.id] ?: 0
-        val entry = Pending(tab.id, token)
+        val entry = Pending(tab.id, token, scope)
         pending += entry
         // Listed on the page's Site permissions sheet (#266) from now on,
         // whatever the answer: a frame that asks is part of the page.

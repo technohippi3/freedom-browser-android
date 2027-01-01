@@ -45,10 +45,10 @@ import okio.ByteString.Companion.toByteString
  * either, WebRTC server names, is the same here, and with Tor on the
  * override is Tor's alone.
  *
- * With a resolver, all of this rests on its word. So no such site gets a
- * wallet, client certificate or site permission ([isSite]), or anything
- * that one with another key, or a server in the local network, stored under
- * its name.
+ * No such site gets a wallet or a client certificate ([isSite]), or
+ * anything that one with another key, or a server in the local network,
+ * stored under its name. With a resolver, all of this rests on its word:
+ * then a site can't ask for the camera or the like either ([isChecked]).
  */
 internal object HnsSites {
     data class Site(
@@ -98,8 +98,9 @@ internal object HnsSites {
     internal var newProxy: ((String) -> List<InetAddress>) -> HnsProxy = { HnsProxy(it) }
     internal var wipe: suspend (Context, String) -> Boolean = ::wipeData
 
+    /** What was stored under the name, and what the site or a frame on it was allowed, isn't for whoever has it now. */
     private suspend fun wipeData(context: Context, origin: String) =
-        SiteData.delete(context, origin, "$origin/", private = false)
+        SiteData.delete(context, origin, "$origin/", private = false) && SitePermissionBroker.get(context).revokeAllFor(origin)
 
     /** Before any page loads. */
     fun init(context: Context) {
@@ -129,11 +130,11 @@ internal object HnsSites {
 
     fun isOpen(host: String): Boolean = siteAt("https://$host") != null
 
-    /** Whether the node on this device checked the records of the open site at [url], an `hns://` address. */
-    fun checkedHere(url: String): Boolean {
-        val site = HnsDnsLink.address(url)?.let { open[it.host] } ?: return false
-        return site.resolver == null
-    }
+    /** Whether [originKey] (a [permissionOriginKey]) is an open site whose records the node on this device checked. */
+    fun isChecked(originKey: String): Boolean = siteAt(originKey)?.let { it.resolver == null } == true
+
+    /** [isChecked] for an `hns://` address. */
+    fun checkedHere(url: String): Boolean = HnsDnsLink.address(url)?.let { isChecked("https://" + it.host) } == true
 
     /** What the WebView loads for an `hns://` address, or `null` if its name was never opened here. */
     fun toLoadable(url: String): String? =
